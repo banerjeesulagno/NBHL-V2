@@ -4,8 +4,8 @@ Official member passbook, deposit ledger, and board administration portal for **
 
 ## Architecture
 - **Frontend**: React 19, Vite, Tailwind CSS (`src/App.tsx`, `src/lib/api.ts`)
-- **Backend API**: Express REST API (`server/app.ts`) exported as a Vercel Serverless Function (`api/index.ts`)
-- **Shared Database**: Centralized PostgreSQL (`schema.sql`, `server/db.ts`) — works with Supabase PostgreSQL, Neon, or Vercel Postgres
+- **Backend API**: Self-contained Express REST API & Vercel Serverless Function (`api/index.ts`)
+- **Shared Database**: Centralized PostgreSQL (`schema.sql`, connection pool inside `api/index.ts`) — works with Supabase PostgreSQL, Neon, or Vercel Postgres
 - **Real-Time Sync**: Zero `localStorage` data storage, `Cache-Control: no-store` on all `/api/*` responses, and automatic refresh on screen resume/focus/reconnect for web and mobile wrappers.
 
 ---
