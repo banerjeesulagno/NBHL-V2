@@ -1,129 +1,72 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
-  Users,
-  FileText,
   CheckCircle,
   XCircle,
   AlertCircle,
   Lock,
-  Edit,
-  User,
-  BookOpen,
   Landmark,
-  Calendar,
   LogOut,
-  ClipboardList,
   UserCheck,
-  ShieldAlert,
   ShieldCheck,
-  Sparkles,
   RefreshCw,
-  Database,
   ArrowRight,
-  Key,
-  Eye,
-  EyeOff
+  Phone,
+  Mail,
 } from 'lucide-react';
-import { Member, Contribution, AdminAccount, SuperAdminProfile, SystemLog, SystemSettings } from './types';
-import { SAVINGS_PLANS, INITIAL_MEMBERS, INITIAL_CONTRIBUTIONS } from './data';
+import {
+  ActionResult,
+  Member,
+  Contribution,
+  AdminAccount,
+  SuperAdminProfile,
+  SystemLog,
+  SystemSettings,
+} from './types';
+import { SAVINGS_PLANS } from './data';
+import { api, ApiError, setAuthToken, setUnauthorizedHandler } from './lib/api';
 
-// Modular Sub-components import
+// Modular Sub-components
 import CustomerAccountManagement from './components/CustomerAccountManagement';
 import ActiveInactiveMembersRegistry from './components/ActiveInactiveMembersRegistry';
 import PassbookLedger from './components/PassbookLedger';
 import SuperAdminDashboard from './components/SuperAdminDashboard';
 import NbhlLogo from './components/NbhlLogo';
 
+const DEFAULT_SETTINGS: SystemSettings = {
+  companyName: 'Nijo Bhumi Housing Ltd (NBHL)',
+  supportEmail: 'contact@nbhl.com',
+  supportPhone: '+91 90050 12345',
+  maintenanceMode: false,
+  allowMemberRegistration: false,
+};
+
 export default function App() {
-  // --- Persistent Core State Engine ---
-  const [members, setMembers] = useState<Member[]>(() => {
-    const saved = localStorage.getItem('nbhl_members_v3');
-    return saved ? JSON.parse(saved) : INITIAL_MEMBERS;
+  // --- Core Database-Backed State (Zero localStorage / Zero Mock Fallbacks) ---
+  const [members, setMembers] = useState<Member[]>([]);
+  const [contributions, setContributions] = useState<Contribution[]>([]);
+  const [adminAccounts, setAdminAccounts] = useState<AdminAccount[]>([]);
+  const [systemLogs, setSystemLogs] = useState<SystemLog[]>([]);
+  const [systemSettings, setSystemSettings] = useState<SystemSettings>(DEFAULT_SETTINGS);
+
+  // Authenticated Session State
+  const [sessionRole, setSessionRole] = useState<'none' | 'admin' | 'member' | 'superadmin'>('none');
+  const [currentMember, setCurrentMember] = useState<Member | null>(null);
+  const [currentAdmin, setCurrentAdmin] = useState<AdminAccount | null>(null);
+  const [superAdminProfile, setSuperAdminProfile] = useState<SuperAdminProfile>({
+    username: 'SuperAdmin',
+    isDefaultPassword: false,
   });
 
-  const [contributions, setContributions] = useState<Contribution[]>(() => {
-    const saved = localStorage.getItem('nbhl_contributions_v3');
-    return saved ? JSON.parse(saved) : INITIAL_CONTRIBUTIONS;
-  });
+  // First-Run Bootstrap State (only shown when no Super Admin exists in DB and no env password is set)
+  const [needsSuperAdminSetup, setNeedsSuperAdminSetup] = useState(false);
+  const [setupUsername, setSetupUsername] = useState('');
+  const [setupPassword, setSetupPassword] = useState('');
+  const [setupConfirmPassword, setSetupConfirmPassword] = useState('');
+  const [isSubmittingSetup, setIsSubmittingSetup] = useState(false);
 
-  // Role Routing Session (Admin, Member, or Super Admin)
-  const [sessionRole, setSessionRole] = useState<'none' | 'admin' | 'member' | 'superadmin'>(() => {
-    const saved = localStorage.getItem('nbhl_session_role_v1');
-    if (saved === 'admin' || saved === 'member' || saved === 'superadmin') {
-      return saved;
-    }
-    return 'none';
-  });
-
-  const [selectedMemberId, setSelectedMemberId] = useState<string>(() => {
-    return localStorage.getItem('nbhl_selected_member_id_v1') || 'm1';
-  });
-
-  const [superAdminProfile, setSuperAdminProfile] = useState<SuperAdminProfile>(() => {
-    const saved = localStorage.getItem('nbhl_superadmin_profile_v1');
-    return saved
-      ? JSON.parse(saved)
-      : {
-          username: 'Sulagno',
-          passwordHash: '161020',
-          isDefaultPassword: true,
-          lastLogin: new Date().toISOString()
-        };
-  });
-
-  const [adminAccounts, setAdminAccounts] = useState<AdminAccount[]>(() => {
-    const saved = localStorage.getItem('nbhl_admin_accounts_v1');
-    return saved
-      ? JSON.parse(saved)
-      : [
-          {
-            id: 'admin_1',
-            username: 'Prasanta',
-            password: '101020',
-            email: 'prasanta@nbhl.com',
-            phone: '+91 90050 12345',
-            address: 'NBHL Corporate HQ, Salt Lake Sector III, Kolkata, WB',
-            status: 'Active',
-            created_at: '2026-01-01T00:00:00Z'
-          }
-        ];
-  });
-
-  const [systemLogs, setSystemLogs] = useState<SystemLog[]>(() => {
-    const saved = localStorage.getItem('nbhl_system_logs_v1');
-    return saved
-      ? JSON.parse(saved)
-      : [
-          {
-            id: 'log_init_1',
-            timestamp: new Date().toISOString(),
-            actor: 'System',
-            action: 'Central Database Synchronized',
-            details: 'PostgreSQL centralized connection pool active and ready.',
-            severity: 'info'
-          }
-        ];
-  });
-
-  const [systemSettings, setSystemSettings] = useState<SystemSettings>(() => {
-    const saved = localStorage.getItem('nbhl_system_settings_v1');
-    return saved
-      ? JSON.parse(saved)
-      : {
-          companyName: 'Nijo Bhumi Housing Ltd (NBHL)',
-          supportEmail: 'contact@nbhl.com',
-          supportPhone: '+91 90050 12345',
-          dailyDepositPlanOptions: [25, 50, 75, 100, 200],
-          allowMemberSelfRegistration: false,
-          enableMaintenanceMode: false
-        };
-  });
-
-  // Navigation State inside Admin Dashboard
-  const [activeAdminTab, setActiveAdminTab] = useState<'members' | 'passbook' | 'accounts' | 'profile'>('members');
-
-  // Navigation State inside Member Dashboard
-  const [activeMemberTab, setActiveMemberTab] = useState<'passbook' | 'profile'>('passbook');
+  // Navigation State inside Dashboards
+  const [activeAdminTab, setActiveAdminTab] = useState<'members' | 'passbook' | 'accounts'>('members');
+  const [activeMemberTab, setActiveMemberTab] = useState<'passbook'>('passbook');
 
   // Login Form States
   const [loginRole, setLoginRole] = useState<'admin' | 'member' | 'superadmin'>('member');
@@ -132,523 +75,466 @@ export default function App() {
   const [loginErr, setLoginErr] = useState('');
   const [isSubmittingLogin, setIsSubmittingLogin] = useState(false);
 
-  // Forgot Password / Reset PIN Multi-Step States
+  // Forgot PIN Support Panel
   const [isForgotMode, setIsForgotMode] = useState(false);
-  const [forgotRole, setForgotRole] = useState<'member' | 'admin'>('member');
-  const [recoveryStep, setRecoveryStep] = useState<'email' | 'otp' | 'reset'>('email');
-  const [recoveryEmail, setRecoveryEmail] = useState('');
-  const [generatedOtp, setGeneratedOtp] = useState('');
-  const [enteredOtpInput, setEnteredOtpInput] = useState('');
-  const [forgotNewPassword, setForgotNewPassword] = useState('');
-  const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
 
   // Editing Member Modal State
   const [editingMember, setEditingMember] = useState<Member | null>(null);
+  const [isSavingMemberModal, setIsSavingMemberModal] = useState(false);
 
-  // Global Toast Notification
+  // Global Toast & Refresh Loading State
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'danger' | 'info' } | null>(null);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const isFetchingRef = useRef(false);
+  const toastTimerRef = useRef<number | null>(null);
 
-  // Multi-device DB Sync State
-  const [isSyncing, setIsSyncing] = useState(false);
-  const [lastSyncTime, setLastSyncTime] = useState<string>(new Date().toLocaleTimeString());
+  const triggerToast = useCallback((message: string, type: 'success' | 'danger' | 'info') => {
+    setToast({ message, type });
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+    }, 4500);
+  }, []);
 
-  // --- Backend Centralized Database Synchronization ---
-  const syncWithBackend = useCallback(async () => {
+  const resetSessionToLoggedOut = useCallback(() => {
+    setAuthToken(null);
+    setSessionRole('none');
+    setCurrentMember(null);
+    setCurrentAdmin(null);
+    setMembers([]);
+    setContributions([]);
+    setAdminAccounts([]);
+    setSystemLogs([]);
+    setLoadError(null);
+  }, []);
+
+  // Register global 401 handler so revoked/expired sessions immediately sign out
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      resetSessionToLoggedOut();
+      triggerToast('Your session expired or was revoked. Please sign in again.', 'info');
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [resetSessionToLoggedOut, triggerToast]);
+
+  // --- Fresh Data Fetchers (No Cache) ---
+  const loadPublicSettings = useCallback(async () => {
     try {
-      setIsSyncing(true);
-      const [membersRes, contribsRes, adminsRes, superAdminRes, settingsRes, logsRes] = await Promise.allSettled([
-        fetch('/api/members'),
-        fetch('/api/contributions'),
-        fetch('/api/admins'),
-        fetch('/api/superadmin/profile'),
-        fetch('/api/settings'),
-        fetch('/api/logs')
-      ]);
-
-      if (membersRes.status === 'fulfilled' && membersRes.value.ok) {
-        const data = await membersRes.value.json();
-        if (Array.isArray(data) && data.length > 0) {
-          setMembers(data);
-          localStorage.setItem('nbhl_members_v3', JSON.stringify(data));
-        }
+      const data = await api.getPublicSettings();
+      if (data.settings) {
+        setSystemSettings(data.settings);
       }
-
-      if (contribsRes.status === 'fulfilled' && contribsRes.value.ok) {
-        const data = await contribsRes.value.json();
-        if (Array.isArray(data)) {
-          setContributions(data);
-          localStorage.setItem('nbhl_contributions_v3', JSON.stringify(data));
-        }
-      }
-
-      if (adminsRes.status === 'fulfilled' && adminsRes.value.ok) {
-        const data = await adminsRes.value.json();
-        if (Array.isArray(data) && data.length > 0) {
-          setAdminAccounts(data);
-          localStorage.setItem('nbhl_admin_accounts_v1', JSON.stringify(data));
-        }
-      }
-
-      if (superAdminRes.status === 'fulfilled' && superAdminRes.value.ok) {
-        const data = await superAdminRes.value.json();
-        if (data && data.username) {
-          setSuperAdminProfile(data);
-          localStorage.setItem('nbhl_superadmin_profile_v1', JSON.stringify(data));
-        }
-      }
-
-      if (settingsRes.status === 'fulfilled' && settingsRes.value.ok) {
-        const data = await settingsRes.value.json();
-        if (data && data.companyName) {
-          setSystemSettings(data);
-          localStorage.setItem('nbhl_system_settings_v1', JSON.stringify(data));
-        }
-      }
-
-      if (logsRes.status === 'fulfilled' && logsRes.value.ok) {
-        const data = await logsRes.value.json();
-        if (Array.isArray(data) && data.length > 0) {
-          setSystemLogs(data);
-          localStorage.setItem('nbhl_system_logs_v1', JSON.stringify(data));
-        }
-      }
-
-      setLastSyncTime(new Date().toLocaleTimeString());
+      setNeedsSuperAdminSetup(Boolean(data.needsSuperAdminSetup));
     } catch {
-      // Offline / In-Memory Fallback mode handled silently
-    } finally {
-      setIsSyncing(false);
+      // Keep default branding if server is temporarily unreachable
     }
   }, []);
 
-  // Sync on mount & periodic interval for real-time multi-device sync
+  const refreshRoleData = useCallback(
+    async (roleOverride?: 'none' | 'admin' | 'member' | 'superadmin', showSpinner = false) => {
+      const targetRole = roleOverride ?? sessionRole;
+      if (targetRole === 'none') {
+        await loadPublicSettings();
+        return;
+      }
+
+      if (isFetchingRef.current) return;
+      isFetchingRef.current = true;
+      if (showSpinner) setIsRefreshing(true);
+
+      try {
+        setLoadError(null);
+
+        if (targetRole === 'member') {
+          const [memberRows, contribRows, publicRes] = await Promise.all([
+            api.getMembers(),
+            api.getContributions(),
+            api.getPublicSettings().catch(() => null),
+          ]);
+          setMembers(memberRows);
+          if (memberRows[0]) {
+            setCurrentMember(memberRows[0]);
+          }
+          setContributions(contribRows);
+          if (publicRes?.settings) {
+            setSystemSettings(publicRes.settings);
+          }
+        } else if (targetRole === 'admin') {
+          const [memberRows, contribRows, publicRes] = await Promise.all([
+            api.getMembers(),
+            api.getContributions(),
+            api.getPublicSettings().catch(() => null),
+          ]);
+          setMembers(memberRows);
+          setContributions(contribRows);
+          if (publicRes?.settings) {
+            setSystemSettings(publicRes.settings);
+          }
+        } else if (targetRole === 'superadmin') {
+          const [adminsRows, memberRows, contribRows, profileRes, logsRows, publicRes] = await Promise.all([
+            api.getAdmins(),
+            api.getMembers(),
+            api.getContributions(),
+            api.getSuperAdminProfile(),
+            api.getLogs(),
+            api.getPublicSettings().catch(() => null),
+          ]);
+          setAdminAccounts(adminsRows);
+          setMembers(memberRows);
+          setContributions(contribRows);
+          setSuperAdminProfile(profileRes);
+          setSystemLogs(logsRows);
+          if (publicRes?.settings) {
+            setSystemSettings(publicRes.settings);
+          }
+        }
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          return;
+        }
+        const message = err instanceof Error ? err.message : 'Unable to refresh data from the server.';
+        setLoadError(message);
+      } finally {
+        isFetchingRef.current = false;
+        if (showSpinner) setIsRefreshing(false);
+      }
+    },
+    [sessionRole, loadPublicSettings]
+  );
+
+  // Initial public config fetch on app mount
   useEffect(() => {
-    syncWithBackend();
-    const interval = setInterval(syncWithBackend, 5000);
-    return () => clearInterval(interval);
-  }, [syncWithBackend]);
+    loadPublicSettings();
+  }, [loadPublicSettings]);
 
-  // Session persistence
+  // Automatic real-time sync on mobile resume, tab visibility, window focus, network reconnect, and polling
   useEffect(() => {
-    localStorage.setItem('nbhl_session_role_v1', sessionRole);
-  }, [sessionRole]);
+    if (sessionRole === 'none') return;
 
-  useEffect(() => {
-    localStorage.setItem('nbhl_selected_member_id_v1', selectedMemberId);
-  }, [selectedMemberId]);
-
-  useEffect(() => {
-    localStorage.setItem('nbhl_members_v3', JSON.stringify(members));
-  }, [members]);
-
-  useEffect(() => {
-    localStorage.setItem('nbhl_contributions_v3', JSON.stringify(contributions));
-  }, [contributions]);
-
-  useEffect(() => {
-    localStorage.setItem('nbhl_superadmin_profile_v1', JSON.stringify(superAdminProfile));
-  }, [superAdminProfile]);
-
-  useEffect(() => {
-    localStorage.setItem('nbhl_admin_accounts_v1', JSON.stringify(adminAccounts));
-  }, [adminAccounts]);
-
-  useEffect(() => {
-    localStorage.setItem('nbhl_system_logs_v1', JSON.stringify(systemLogs));
-  }, [systemLogs]);
-
-  useEffect(() => {
-    localStorage.setItem('nbhl_system_settings_v1', JSON.stringify(systemSettings));
-  }, [systemSettings]);
-
-  const addSystemLog = async (action: string, details: string, severity: 'info' | 'warning' | 'danger' = 'info') => {
-    const actor =
-      sessionRole === 'superadmin'
-        ? `SuperAdmin (${superAdminProfile.username})`
-        : sessionRole === 'admin'
-        ? 'Admin'
-        : 'Member';
-
-    const newLog: SystemLog = {
-      id: `log_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`,
-      timestamp: new Date().toISOString(),
-      actor,
-      action,
-      details,
-      severity
+    const handleResume = () => {
+      if (document.visibilityState === 'visible') {
+        refreshRoleData(sessionRole, false);
+      }
     };
-    setSystemLogs(prev => [newLog, ...prev]);
 
-    try {
-      await fetch('/api/logs', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ actor, action, details, severity })
-      });
-    } catch {
-      // fallback
-    }
-  };
+    const handleOnline = () => {
+      refreshRoleData(sessionRole, false);
+    };
 
-  const triggerToast = (message: string, type: 'success' | 'danger' | 'info') => {
-    setToast({ message, type });
-    setTimeout(() => {
-      setToast(null);
-    }, 4500);
-  };
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        refreshRoleData(sessionRole, false);
+      }
+    }, 10000);
 
-  // --- Authorization Core Handlers (Multi-Device Supported) ---
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('focus', handleResume);
+    window.addEventListener('pageshow', handleResume);
+    window.addEventListener('online', handleOnline);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('focus', handleResume);
+      window.removeEventListener('pageshow', handleResume);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [sessionRole, refreshRoleData]);
+
+  // --- Authentication Handlers ---
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingLogin) return;
+
     setLoginErr('');
     setIsSubmittingLogin(true);
 
     try {
-      // Attempt backend API verification first
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          role: loginRole,
-          username: loginUsername.trim(),
-          password: loginPassword.trim()
-        })
-      });
-
-      if (res.ok) {
-        const authData = await res.json();
-        if (authData.token) {
-          localStorage.setItem('nbhl_auth_token', authData.token);
-        }
-
-        if (loginRole === 'superadmin') {
-          setSessionRole('superadmin');
-          setLoginUsername('');
-          setLoginPassword('');
-          triggerToast('Super Admin Root session authorized across all devices.', 'success');
-        } else if (loginRole === 'admin') {
-          setSessionRole('admin');
-          setActiveAdminTab('members');
-          setLoginUsername('');
-          setLoginPassword('');
-          triggerToast(`Administrative session authorized for ${authData.user?.username || 'Admin'}.`, 'success');
-        } else {
-          setSessionRole('member');
-          setSelectedMemberId(authData.user?.id || 'm1');
-          setActiveMemberTab('passbook');
-          setLoginUsername('');
-          setLoginPassword('');
-          triggerToast(`Welcome back, ${authData.user?.name}! Official passbook synchronized safely.`, 'success');
-        }
-        setIsSubmittingLogin(false);
-        return;
-      } else {
-        const errData = await res.json().catch(() => ({}));
-        if (errData.error) {
-          setLoginErr(errData.error);
-          setIsSubmittingLogin(false);
-          return;
-        }
-      }
-    } catch {
-      // Fallback to local credential check if backend unreachable
-    }
-
-    // Local Fallback Check
-    if (loginRole === 'superadmin') {
-      const sanitizedUser = loginUsername.trim().toLowerCase();
-      if (
-        sanitizedUser === superAdminProfile.username.toLowerCase() &&
-        loginPassword === superAdminProfile.passwordHash
-      ) {
-        setSessionRole('superadmin');
-        setLoginUsername('');
-        setLoginPassword('');
-        addSystemLog('Super Admin Login', `Root user ${superAdminProfile.username} logged into control center.`, 'info');
-        triggerToast('Super Admin Root session authorized.', 'success');
-      } else {
-        setLoginErr('Invalid Super Admin credentials.');
-      }
-    } else if (loginRole === 'admin') {
-      const sanitizedUser = loginUsername.trim().toLowerCase();
-      const matchAdmin = adminAccounts.find(a => a.username.toLowerCase() === sanitizedUser);
-
-      if (!matchAdmin) {
-        setLoginErr('Invalid admin credentials.');
-        setIsSubmittingLogin(false);
-        return;
-      }
-
-      if (matchAdmin.password !== loginPassword) {
-        setLoginErr('Security check failure. Invalid admin password phrase.');
-        setIsSubmittingLogin(false);
-        return;
-      }
-
-      if (matchAdmin.status === 'Deactivated') {
-        setLoginErr('Your Administrative Account has been deactivated by the Super Administrator.');
-        setIsSubmittingLogin(false);
-        return;
-      }
-
-      setSessionRole('admin');
-      setActiveAdminTab('members');
+      const authData = await api.login(loginRole, loginUsername.trim(), loginPassword.trim());
+      setAuthToken(authData.token);
       setLoginUsername('');
       setLoginPassword('');
-      addSystemLog('Admin Login', `Admin "${matchAdmin.username}" authenticated.`, 'info');
-      triggerToast(`Administrative session authorized for ${matchAdmin.username}.`, 'success');
-    } else {
-      // Member authentication check (Active members only)
-      const sanitizedCode = loginUsername.trim().toUpperCase();
-      const match = members.find(m => m.member_code.toUpperCase() === sanitizedCode && m.status === 'Active');
 
-      if (!match) {
-        setLoginErr('No active account matches this Member Code.');
-        setIsSubmittingLogin(false);
-        return;
-      }
-
-      if (match.password === loginPassword) {
-        setSessionRole('member');
-        setSelectedMemberId(match.id);
+      if (authData.role === 'superadmin') {
+        setSuperAdminProfile(authData.user);
+        setSessionRole('superadmin');
+        await refreshRoleData('superadmin', true);
+        triggerToast('Super Admin session authorized.', 'success');
+      } else if (authData.role === 'admin') {
+        setCurrentAdmin(authData.user);
+        setActiveAdminTab('members');
+        setSessionRole('admin');
+        await refreshRoleData('admin', true);
+        triggerToast(`Administrative session authorized for ${authData.user?.username || 'Admin'}.`, 'success');
+      } else {
+        setCurrentMember(authData.user);
         setActiveMemberTab('passbook');
-        setLoginUsername('');
-        setLoginPassword('');
-        triggerToast(`Welcome back, ${match.name}! Official passbook synchronized safely.`, 'success');
-      } else {
-        setLoginErr('Security check failure. Registered PIN code does not match.');
+        setSessionRole('member');
+        await refreshRoleData('member', true);
+        triggerToast(`Welcome back, ${authData.user?.name}! Your passbook is up to date.`, 'success');
       }
-    }
-    setIsSubmittingLogin(false);
-  };
-
-  // Recovery - Stage 1
-  const handleForgotStepEmail = (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoginErr('');
-    const emailToFind = recoveryEmail.trim().toLowerCase();
-
-    if (forgotRole === 'admin') {
-      const matchAdmin = adminAccounts.find(a => a.email.toLowerCase() === emailToFind);
-      if (matchAdmin) {
-        const pin = Math.floor(100000 + Math.random() * 900000).toString();
-        setGeneratedOtp(pin);
-        setRecoveryStep('otp');
-        triggerToast('Recovery token generated.', 'info');
-      } else {
-        setLoginErr('Supplied email is not tied to Board Administrative keys.');
-      }
-    } else {
-      const match = members.find(m => m.email.toLowerCase() === emailToFind && m.status === 'Active');
-      if (match) {
-        const pin = Math.floor(100000 + Math.random() * 900000).toString();
-        setGeneratedOtp(pin);
-        setRecoveryStep('otp');
-        triggerToast('Member safety token generated.', 'info');
-      } else {
-        setLoginErr("Supplied email isn't associated with any active member on file.");
-      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to sign in. Please try again.';
+      setLoginErr(message);
+    } finally {
+      setIsSubmittingLogin(false);
     }
   };
 
-  // Recovery - Stage 2
-  const handleForgotStepOtp = (e: React.FormEvent) => {
+  const handleBootstrapSuperAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
-    setLoginErr('');
+    if (isSubmittingSetup) return;
 
-    if (enteredOtpInput === generatedOtp) {
-      setRecoveryStep('reset');
-      triggerToast('Verification successful! Establish your password rewrite parameters.', 'success');
-    } else {
-      setLoginErr('Invalid safety verification code.');
+    setLoginErr('');
+    if (setupUsername.trim().length < 2) {
+      setLoginErr('Username must be at least 2 characters.');
+      return;
     }
-  };
-
-  // Recovery - Stage 3
-  const handleForgotStepReset = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoginErr('');
-
-    if (forgotNewPassword.length < 4) {
-      setLoginErr('Phrase length key cannot be shorter than 4 characters.');
+    if (setupPassword.trim().length < 6) {
+      setLoginErr('Password must be at least 6 characters.');
+      return;
+    }
+    if (setupPassword !== setupConfirmPassword) {
+      setLoginErr('Password confirmation does not match.');
       return;
     }
 
-    if (forgotNewPassword !== forgotConfirmPassword) {
-      setLoginErr('PIN spelling confirmation mismatch.');
-      return;
+    setIsSubmittingSetup(true);
+    try {
+      const authData = await api.bootstrapSuperAdmin(setupUsername.trim(), setupPassword.trim());
+      setAuthToken(authData.token);
+      setNeedsSuperAdminSetup(false);
+      setSuperAdminProfile(authData.user);
+      setSetupUsername('');
+      setSetupPassword('');
+      setSetupConfirmPassword('');
+      setSessionRole('superadmin');
+      await refreshRoleData('superadmin', true);
+      triggerToast('Super Admin account created and signed in.', 'success');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to initialize Super Admin account.';
+      setLoginErr(message);
+    } finally {
+      setIsSubmittingSetup(false);
     }
+  };
 
-    if (forgotRole === 'admin') {
-      const updatedAdmins = adminAccounts.map((a, idx) => (idx === 0 ? { ...a, password: forgotNewPassword } : a));
-      setAdminAccounts(updatedAdmins);
-      try {
-        await fetch(`/api/admins/${adminAccounts[0]?.id}/password`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ password: forgotNewPassword })
-        });
-      } catch {}
-      triggerToast('Administrative code updated successfully on all devices!', 'success');
-    } else {
-      const emailToFind = recoveryEmail.trim().toLowerCase();
-      const match = members.find(m => m.email.toLowerCase() === emailToFind && m.status === 'Active');
-      if (match) {
-        const updated = members.map(m => (m.id === match.id ? { ...m, password: forgotNewPassword } : m));
-        setMembers(updated);
-        try {
-          await fetch(`/api/members/${match.id}`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ password: forgotNewPassword })
-          });
-        } catch {}
-        triggerToast('Member security PIN updated successfully on all devices!', 'success');
+  const handleLogout = async () => {
+    try {
+      await api.logout();
+    } catch {
+      // Clear local session regardless of network response
+    }
+    resetSessionToLoggedOut();
+    await loadPublicSettings();
+    triggerToast('Signed out safely.', 'info');
+  };
+
+  // --- Authoritative Database Write Handlers ---
+
+  const handleAddMember = async (payload: {
+    name: string;
+    phone: string;
+    email?: string;
+    address?: string;
+    password: string;
+  }): Promise<ActionResult<Member>> => {
+    try {
+      const created = await api.createMember(payload);
+      setMembers(prev => [created, ...prev]);
+      return { ok: true, data: created };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Failed to enroll member.' };
+    }
+  };
+
+  const handleUpdateMember = async (
+    id: string,
+    payload: Partial<
+      Pick<Member, 'member_code' | 'name' | 'phone' | 'email' | 'address' | 'status' | 'deleted_at' | 'password'>
+    >
+  ): Promise<ActionResult<Member>> => {
+    try {
+      const updated = await api.updateMember(id, payload);
+      setMembers(prev => prev.map(m => (m.id === updated.id ? updated : m)));
+      // Keep contribution labels fresh if name or code changed
+      if (payload.name || payload.member_code) {
+        refreshRoleData(sessionRole, false);
       }
+      return { ok: true, data: updated };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Failed to update member.' };
     }
-
-    setIsForgotMode(false);
-    setRecoveryStep('email');
-    setRecoveryEmail('');
-    setGeneratedOtp('');
-    setEnteredOtpInput('');
-    setForgotNewPassword('');
-    setForgotConfirmPassword('');
   };
 
-  // Administrative actions with Backend Persistence
-  const handleAddMember = async (m: Member) => {
-    setMembers(prev => [...prev, m]);
+  const handleResetMemberPassword = async (id: string, newPassword: string): Promise<ActionResult> => {
     try {
-      await fetch('/api/members', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(m)
-      });
-      addSystemLog('Member Enrolled', `Admin registered new member ${m.name} (${m.member_code}).`, 'info');
-    } catch {}
+      await api.resetMemberPassword(id, newPassword);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Failed to reset member PIN.' };
+    }
   };
 
-  const handleUpdateMemberDetails = async (m: Member) => {
-    setMembers(prev => prev.map(x => (x.id === m.id ? m : x)));
-    setEditingMember(null);
+  const handlePurgeMember = async (id: string): Promise<ActionResult> => {
     try {
-      await fetch(`/api/members/${m.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(m)
-      });
-      addSystemLog('Member Updated', `Admin modified details for ${m.name} (${m.member_code}).`, 'info');
-    } catch {}
-  };
-
-  const handleUpdateFullMembersList = async (updatedList: Member[]) => {
-    // Detect purged members
-    const removed = members.filter(m => !updatedList.some(u => u.id === m.id));
-    setMembers(updatedList);
-    for (const r of removed) {
-      try {
-        await fetch(`/api/members/${r.id}?permanent=true`, { method: 'DELETE' });
-        addSystemLog('Member Purged', `Permanently purged member ${r.name} (${r.member_code}) from database.`, 'danger');
-      } catch {}
+      await api.deleteMember(id, true);
+      setMembers(prev => prev.filter(m => m.id !== id));
+      setContributions(prev => prev.filter(c => c.member_id !== id));
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Failed to permanently delete member.' };
     }
   };
 
-  const handleAddContribution = async (c: Contribution) => {
-    setContributions(prev => [c, ...prev]);
+  const handleAddContribution = async (payload: {
+    member_id: string;
+    amount: number;
+    payment_date: string;
+    payment_method: string;
+    reference_number: string;
+    notes: string;
+  }): Promise<ActionResult<Contribution>> => {
     try {
-      await fetch('/api/contributions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(c)
+      const created = await api.createContribution({
+        ...payload,
+        status: 'Approved',
       });
-      addSystemLog('Deposit Logged', `Recorded deposit ₹${c.amount} for ${c.member_name} (${c.member_code}).`, 'info');
-    } catch {}
-  };
-
-  const handleUpdateContributionsList = async (updatedContributions: Contribution[]) => {
-    // Detect removed contributions
-    const removed = contributions.filter(c => !updatedContributions.some(u => u.id === c.id));
-    setContributions(updatedContributions);
-    for (const r of removed) {
-      try {
-        await fetch(`/api/contributions/${r.id}`, { method: 'DELETE' });
-      } catch {}
+      setContributions(prev => [created, ...prev]);
+      return { ok: true, data: created };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Failed to save deposit.' };
     }
   };
 
-  const handleUpdateAdminAccounts = async (admins: AdminAccount[]) => {
-    const prevAdmins = adminAccounts;
-    setAdminAccounts(admins);
-
-    // Detect added admin
-    const added = admins.filter(a => !prevAdmins.some(p => p.id === a.id));
-    for (const a of added) {
-      try {
-        await fetch('/api/admins', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(a)
-        });
-      } catch {}
-    }
-
-    // Detect removed admin
-    const removed = prevAdmins.filter(p => !admins.some(a => a.id === p.id));
-    for (const r of removed) {
-      try {
-        await fetch(`/api/admins/${r.id}`, { method: 'DELETE' });
-      } catch {}
-    }
-
-    // Detect modified admin
-    const modified = admins.filter(a => {
-      const prev = prevAdmins.find(p => p.id === a.id);
-      return prev && (prev.status !== a.status || prev.password !== a.password || prev.email !== a.email || prev.phone !== a.phone);
-    });
-    for (const m of modified) {
-      try {
-        await fetch(`/api/admins/${m.id}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(m)
-        });
-      } catch {}
-    }
-  };
-
-  const handleUpdateSuperAdminProfile = async (profile: SuperAdminProfile) => {
-    setSuperAdminProfile(profile);
+  const handleEditContribution = async (
+    id: string,
+    payload: Partial<
+      Pick<Contribution, 'amount' | 'payment_date' | 'payment_method' | 'reference_number' | 'status' | 'notes'>
+    >
+  ): Promise<ActionResult<Contribution>> => {
     try {
-      await fetch('/api/superadmin/profile', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(profile)
-      });
-    } catch {}
+      const updated = await api.updateContribution(id, payload);
+      setContributions(prev => prev.map(c => (c.id === updated.id ? updated : c)));
+      return { ok: true, data: updated };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Failed to update transaction.' };
+    }
   };
 
-  const handleUpdateSystemSettings = async (settings: SystemSettings) => {
-    setSystemSettings(settings);
+  const handleDeleteContribution = async (id: string): Promise<ActionResult> => {
     try {
-      await fetch('/api/settings', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(settings)
-      });
-    } catch {}
+      await api.deleteContribution(id);
+      setContributions(prev => prev.filter(c => c.id !== id));
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Failed to delete transaction.' };
+    }
   };
 
-  const currentMember = members.find(m => m.id === selectedMemberId) || members[0] || INITIAL_MEMBERS[0];
-  const primaryAdmin = adminAccounts[0] || {
-    id: 'admin_1',
-    username: 'Prasanta',
-    password: '101020',
-    email: 'prasanta@nbhl.com',
-    phone: '+91 90050 12345',
-    address: 'NBHL Corporate HQ, Salt Lake Sector III, Kolkata, WB',
-    status: 'Active' as const,
-    created_at: '2026-01-01T00:00:00Z'
+  const handleCreateAdmin = async (payload: {
+    username: string;
+    password: string;
+    email?: string;
+    phone?: string;
+    address?: string;
+  }): Promise<ActionResult<AdminAccount>> => {
+    try {
+      const created = await api.createAdmin(payload);
+      setAdminAccounts(prev => [...prev, created]);
+      refreshRoleData('superadmin', false);
+      return { ok: true, data: created };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Failed to create admin account.' };
+    }
+  };
+
+  const handleUpdateAdmin = async (
+    id: string,
+    payload: Partial<Pick<AdminAccount, 'username' | 'email' | 'phone' | 'address' | 'status'>>
+  ): Promise<ActionResult<AdminAccount>> => {
+    try {
+      const updated = await api.updateAdmin(id, payload);
+      setAdminAccounts(prev => prev.map(a => (a.id === updated.id ? updated : a)));
+      refreshRoleData('superadmin', false);
+      return { ok: true, data: updated };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Failed to update admin account.' };
+    }
+  };
+
+  const handleResetAdminPassword = async (id: string, newPassword: string): Promise<ActionResult> => {
+    try {
+      await api.resetAdminPassword(id, newPassword);
+      refreshRoleData('superadmin', false);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Failed to reset admin password.' };
+    }
+  };
+
+  const handleDeleteAdmin = async (id: string): Promise<ActionResult> => {
+    try {
+      await api.deleteAdmin(id);
+      setAdminAccounts(prev => prev.filter(a => a.id !== id));
+      refreshRoleData('superadmin', false);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Failed to delete admin account.' };
+    }
+  };
+
+  const handleUpdateSuperAdminProfile = async (payload: {
+    username?: string;
+    currentPassword: string;
+    newPassword?: string;
+  }): Promise<ActionResult<SuperAdminProfile>> => {
+    try {
+      const updated = await api.updateSuperAdminProfile(payload);
+      setSuperAdminProfile(updated);
+      refreshRoleData('superadmin', false);
+      return { ok: true, data: updated };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Failed to update Super Admin credentials.' };
+    }
+  };
+
+  const handleUpdateSystemSettings = async (settings: SystemSettings): Promise<ActionResult<SystemSettings>> => {
+    try {
+      const updated = await api.updateSettings(settings);
+      setSystemSettings(updated);
+      refreshRoleData('superadmin', false);
+      return { ok: true, data: updated };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Failed to save global settings.' };
+    }
+  };
+
+  const handleFactoryReset = async (confirmationCode: string, currentPassword: string): Promise<ActionResult> => {
+    try {
+      await api.factoryResetDatabase(confirmationCode, currentPassword);
+      await refreshRoleData('superadmin', true);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Failed to reset database.' };
+    }
+  };
+
+  const handleAddSystemLog = async (
+    action: string,
+    details: string,
+    severity: 'info' | 'warning' | 'danger' = 'info'
+  ): Promise<ActionResult> => {
+    try {
+      const created = await api.createLog(action, details, severity);
+      setSystemLogs(prev => [created, ...prev]);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Failed to record audit checkpoint.' };
+    }
   };
 
   const activeMembersList = members.filter(m => m.status === 'Active');
@@ -657,7 +543,7 @@ export default function App() {
     <div className="min-h-screen bg-[#111827] text-white flex flex-col font-sans selection:bg-amber-500 selection:text-slate-950">
       {/* GLOBAL TOAST NOTIFICATION */}
       {toast && (
-        <div className="fixed top-4 right-4 z-50 animate-bounce">
+        <div className="fixed top-4 right-4 z-50">
           <div
             className={`flex items-center gap-2 px-4 py-2.5 rounded-lg shadow-2xl border text-xs font-bold ${
               toast.type === 'success'
@@ -668,11 +554,11 @@ export default function App() {
             }`}
           >
             {toast.type === 'success' ? (
-              <CheckCircle className="w-4 h-4 text-emerald-400" />
+              <CheckCircle className="w-4 h-4 text-emerald-400 flex-shrink-0" />
             ) : toast.type === 'danger' ? (
-              <XCircle className="w-4 h-4 text-rose-400" />
+              <XCircle className="w-4 h-4 text-rose-400 flex-shrink-0" />
             ) : (
-              <AlertCircle className="w-4 h-4 text-amber-400" />
+              <AlertCircle className="w-4 h-4 text-amber-400 flex-shrink-0" />
             )}
             <span>{toast.message}</span>
           </div>
@@ -681,44 +567,38 @@ export default function App() {
 
       {/* TOP HEADER */}
       <header className="bg-[#1F2937] border-b border-amber-500/30 sticky top-0 z-40 shadow-lg">
-        <div className="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <NbhlLogo className="w-9 h-9" />
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-base sm:text-lg font-extrabold text-amber-400 tracking-wider font-['Cinzel']">
-                  {systemSettings.companyName}
-                </h1>
-                <span className="text-[9px] bg-emerald-950 text-emerald-300 border border-emerald-700 px-1.5 py-0.5 rounded font-mono font-bold">
-                  PostgreSQL Central
-                </span>
-              </div>
-              <p className="text-[10px] text-gray-300">
-                Official Multi-Device Banking & Passbook Portal
-              </p>
+        <div className="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <NbhlLogo className="w-9 h-9 flex-shrink-0" />
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-extrabold text-amber-400 tracking-wider font-['Cinzel'] truncate">
+                {systemSettings.companyName}
+              </h1>
+              <p className="text-[10px] text-gray-300">Official Savings &amp; Passbook Portal</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            {/* Live DB Sync Indicator */}
-            <div className="hidden sm:flex items-center gap-1.5 bg-[#111827] px-2.5 py-1 rounded-md border border-gray-700 text-[10px] text-gray-400 font-mono">
-              <Database className="w-3 h-3 text-amber-400" />
-              <span>DB Sync:</span>
-              <span className="text-emerald-400 font-bold">{lastSyncTime}</span>
-              {isSyncing && <RefreshCw className="w-2.5 h-2.5 text-amber-400 animate-spin" />}
-            </div>
-
+          <div className="flex items-center gap-2 flex-shrink-0">
             {sessionRole !== 'none' && (
-              <button
-                onClick={() => {
-                  setSessionRole('none');
-                  triggerToast('Logged out safely.', 'info');
-                }}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111827] hover:bg-gray-800 text-amber-400 border border-amber-500/40 text-xs font-bold transition shadow-sm"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Sign Out</span>
-              </button>
+              <>
+                <button
+                  onClick={() => refreshRoleData(sessionRole, true)}
+                  disabled={isRefreshing}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111827] hover:bg-gray-800 disabled:opacity-50 text-gray-200 border border-gray-700 text-xs font-bold transition shadow-sm"
+                  title="Refresh latest records"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-amber-400 ${isRefreshing ? 'animate-spin' : ''}`} />
+                  <span className="hidden sm:inline">Refresh</span>
+                </button>
+
+                <button
+                  onClick={handleLogout}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111827] hover:bg-gray-800 text-amber-400 border border-amber-500/40 text-xs font-bold transition shadow-sm"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Sign Out</span>
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -726,6 +606,21 @@ export default function App() {
 
       {/* MAIN CONTAINER */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-6">
+        {loadError && sessionRole !== 'none' && (
+          <div className="p-3 bg-rose-950/60 border border-rose-800 rounded-xl text-rose-200 text-xs flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-400 flex-shrink-0" />
+              <span>{loadError}</span>
+            </div>
+            <button
+              onClick={() => refreshRoleData(sessionRole, true)}
+              className="px-3 py-1 bg-rose-900 hover:bg-rose-800 text-white rounded-lg text-[11px] font-bold flex-shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
         {/* ========================================================= */}
         {/* VIEW 1: AUTHENTICATION / LOGIN SCREEN */}
         {/* ========================================================= */}
@@ -737,7 +632,7 @@ export default function App() {
                 <div className="flex items-center gap-2 mb-1">
                   <Landmark className="w-5 h-5 text-amber-400" />
                   <h2 className="text-base font-bold text-amber-400 uppercase tracking-widest font-['Cinzel']">
-                    NBHL Savings Plan & Interest Rate Table
+                    NBHL Savings Plan &amp; Interest Rate Table
                   </h2>
                 </div>
                 <p className="text-xs text-gray-300">
@@ -745,7 +640,6 @@ export default function App() {
                 </p>
               </div>
 
-              {/* Table of plans */}
               <div className="overflow-x-auto border border-gray-700 rounded-lg bg-[#111827]">
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
@@ -775,160 +669,42 @@ export default function App() {
             {/* RIGHT COLUMN: LOGIN WITH OFFICIAL NBHL LOGO */}
             <div className="lg:col-span-5">
               {isForgotMode ? (
-                /* FORGOT PASSWORD FLOW */
+                /* PIN RECOVERY SUPPORT GUIDANCE */
                 <div className="bg-[#1F2937] p-6 rounded-xl border border-amber-500/30 shadow-xl space-y-5">
                   <div className="text-center">
                     <div className="w-11 h-11 bg-amber-500/15 border border-amber-500/30 text-amber-400 rounded-full flex items-center justify-center font-bold mx-auto mb-2.5">
                       <Lock className="w-5 h-5" />
                     </div>
                     <h3 className="text-base font-bold text-amber-400 uppercase tracking-widest font-['Cinzel']">
-                      Security PIN Recovery
+                      Security PIN Assistance
                     </h3>
-                    <p className="text-[10px] text-gray-400 mt-1">Identity check and password reset portal.</p>
+                    <p className="text-[11px] text-gray-300 mt-2 leading-relaxed">
+                      To protect your passbook savings, PIN and password resets are verified and issued directly by
+                      NBHL Board Administrators.
+                    </p>
                   </div>
 
-                  {loginErr && (
-                    <div className="p-3 bg-rose-950/40 border border-rose-900 text-rose-300 text-[10px] rounded flex gap-2">
-                      <AlertCircle className="w-3.5 h-3.5 text-rose-400 flex-shrink-0 mt-0.5" />
-                      <span>{loginErr}</span>
+                  <div className="bg-[#111827] border border-gray-700 rounded-lg p-4 space-y-2.5 text-xs">
+                    <div className="flex items-center gap-2 text-gray-200">
+                      <Phone className="w-4 h-4 text-amber-400 flex-shrink-0" />
+                      <span className="font-mono">{systemSettings.supportPhone}</span>
                     </div>
-                  )}
+                    <div className="flex items-center gap-2 text-gray-200">
+                      <Mail className="w-4 h-4 text-amber-400 flex-shrink-0" />
+                      <span className="font-mono">{systemSettings.supportEmail}</span>
+                    </div>
+                  </div>
 
-                  {recoveryStep === 'email' && (
-                    <form onSubmit={handleForgotStepEmail} className="space-y-4 text-xs">
-                      <div>
-                        <label className="text-[10px] font-bold uppercase text-gray-300 block mb-1">
-                          Select Account Role
-                        </label>
-                        <div className="flex gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setForgotRole('member')}
-                            className={`flex-1 py-2 text-xs font-bold rounded-lg border transition ${
-                              forgotRole === 'member'
-                                ? 'bg-amber-500 text-slate-950 border-amber-400'
-                                : 'bg-[#111827] text-gray-400 border-gray-700'
-                            }`}
-                          >
-                            Member Account
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setForgotRole('admin')}
-                            className={`flex-1 py-2 text-xs font-bold rounded-lg border transition ${
-                              forgotRole === 'admin'
-                                ? 'bg-amber-500 text-slate-950 border-amber-400'
-                                : 'bg-[#111827] text-gray-400 border-gray-700'
-                            }`}
-                          >
-                            Board Admin
-                          </button>
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="text-[10px] font-bold uppercase text-gray-300 block mb-1">
-                          Registered Email Address *
-                        </label>
-                        <input
-                          type="email"
-                          required
-                          value={recoveryEmail}
-                          onChange={e => setRecoveryEmail(e.target.value)}
-                          placeholder="Enter registered email"
-                          className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2 text-white placeholder-gray-500 focus:outline-none focus:border-amber-500"
-                        />
-                      </div>
-
-                      <button
-                        type="submit"
-                        className="w-full py-2.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-extrabold text-xs rounded-lg transition uppercase tracking-wider shadow"
-                      >
-                        Request Recovery Token
-                      </button>
-
-                      <div className="text-center pt-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setIsForgotMode(false);
-                            setLoginErr('');
-                          }}
-                          className="text-[11px] text-gray-400 hover:text-amber-400 underline"
-                        >
-                          Back to Regular Sign In
-                        </button>
-                      </div>
-                    </form>
-                  )}
-
-                  {recoveryStep === 'otp' && (
-                    <form onSubmit={handleForgotStepOtp} className="space-y-4 text-xs">
-                      <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-lg text-[11px] text-amber-300">
-                        Demo Simulation Token generated: <span className="font-mono font-bold text-white">{generatedOtp}</span>
-                      </div>
-
-                      <div>
-                        <label className="text-[10px] font-bold uppercase text-gray-300 block mb-1">
-                          Enter 6-Digit Verification Token *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={enteredOtpInput}
-                          onChange={e => setEnteredOtpInput(e.target.value)}
-                          placeholder="6-digit code"
-                          className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2 text-white font-mono text-center tracking-widest text-sm focus:outline-none focus:border-amber-500"
-                        />
-                      </div>
-
-                      <button
-                        type="submit"
-                        className="w-full py-2.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-extrabold text-xs rounded-lg transition uppercase tracking-wider shadow"
-                      >
-                        Verify Security Token
-                      </button>
-                    </form>
-                  )}
-
-                  {recoveryStep === 'reset' && (
-                    <form onSubmit={handleForgotStepReset} className="space-y-4 text-xs">
-                      <div>
-                        <label className="text-[10px] font-bold uppercase text-gray-300 block mb-1">
-                          New Security PIN / Password *
-                        </label>
-                        <input
-                          type="password"
-                          required
-                          value={forgotNewPassword}
-                          onChange={e => setForgotNewPassword(e.target.value)}
-                          placeholder="At least 4 characters"
-                          className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2 text-white font-mono focus:outline-none focus:border-amber-500"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="text-[10px] font-bold uppercase text-gray-300 block mb-1">
-                          Confirm New Security PIN *
-                        </label>
-                        <input
-                          type="password"
-                          required
-                          value={forgotConfirmPassword}
-                          onChange={e => setForgotConfirmPassword(e.target.value)}
-                          placeholder="Re-enter password"
-                          className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2 text-white font-mono focus:outline-none focus:border-amber-500"
-                        />
-                      </div>
-
-                      <button
-                        type="submit"
-                        className="w-full py-2.5 bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-400 hover:to-emerald-500 text-slate-950 font-extrabold text-xs rounded-lg transition uppercase tracking-wider shadow"
-                      >
-                        Save & Apply New PIN
-                      </button>
-                    </form>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsForgotMode(false);
+                      setLoginErr('');
+                    }}
+                    className="w-full py-2.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-extrabold text-xs rounded-lg transition uppercase tracking-wider shadow"
+                  >
+                    Back to Sign In
+                  </button>
                 </div>
               ) : (
                 /* REGULAR LOGIN FORM */
@@ -992,86 +768,154 @@ export default function App() {
                   </div>
 
                   {loginErr && (
-                    <div className="p-3 bg-rose-950/40 border border-rose-900 text-rose-300 text-[10px] rounded flex gap-2">
+                    <div className="p-3 bg-rose-950/40 border border-rose-900 text-rose-300 text-[11px] rounded flex gap-2">
                       <AlertCircle className="w-3.5 h-3.5 text-rose-400 flex-shrink-0 mt-0.5" />
                       <span>{loginErr}</span>
                     </div>
                   )}
 
-                  <form onSubmit={handleLogin} className="space-y-4 text-xs">
-                    <div>
-                      <label className="text-[10px] font-bold uppercase text-gray-300 block mb-1">
-                        {loginRole === 'member'
-                          ? 'Member Code (Username) *'
-                          : loginRole === 'admin'
-                          ? 'Admin Username *'
-                          : 'Root Super Admin Username *'}
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={loginUsername}
-                        onChange={e => setLoginUsername(e.target.value)}
-                        placeholder={
-                          loginRole === 'member'
-                            ? 'Enter Member Code'
-                            : loginRole === 'admin'
-                            ? 'Enter Admin Username'
-                            : 'Enter Super Admin Username'
-                        }
-                        className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2.5 text-white font-mono placeholder-gray-500 focus:outline-none focus:border-amber-500"
-                      />
-                    </div>
-
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-[10px] font-bold uppercase text-gray-300">
-                          {loginRole === 'member' ? 'Security PIN / Password *' : 'Account Password *'}
-                        </label>
-                        {loginRole !== 'superadmin' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIsForgotMode(true);
-                              setForgotRole(loginRole as 'member' | 'admin');
-                              setRecoveryStep('email');
-                              setLoginErr('');
-                            }}
-                            className="text-[10px] text-amber-400 hover:underline"
-                          >
-                            Forgot PIN?
-                          </button>
-                        )}
+                  {loginRole === 'superadmin' && needsSuperAdminSetup ? (
+                    <form onSubmit={handleBootstrapSuperAdmin} className="space-y-4 text-xs">
+                      <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-lg text-[11px] text-amber-200">
+                        First-time setup: Create your root Super Admin account. This setup locks permanently once
+                        completed.
                       </div>
-                      <input
-                        type="password"
-                        required
-                        value={loginPassword}
-                        onChange={e => setLoginPassword(e.target.value)}
-                        placeholder="••••••••"
-                        className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2.5 text-white font-mono placeholder-gray-500 focus:outline-none focus:border-amber-500"
-                      />
-                    </div>
 
-                    <button
-                      type="submit"
-                      disabled={isSubmittingLogin}
-                      className="w-full py-3 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 disabled:opacity-50 text-slate-950 font-extrabold text-xs rounded-lg transition uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg"
-                    >
-                      {isSubmittingLogin ? (
-                        <RefreshCw className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <ArrowRight className="w-4 h-4" />
-                      )}
-                      <span>
-                        {loginRole === 'member'
-                          ? 'Sign In to Passbook'
-                          : loginRole === 'admin'
-                          ? 'Open Board Admin Workspace'
-                          : 'Open Super Admin Master Control'}
-                      </span>
-                    </button>
-                  </form>
+                      <div>
+                        <label className="text-[10px] font-bold uppercase text-gray-300 block mb-1">
+                          Create Super Admin Username *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          minLength={2}
+                          value={setupUsername}
+                          onChange={e => setSetupUsername(e.target.value)}
+                          placeholder="Enter Super Admin Username"
+                          className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2.5 text-white font-mono placeholder-gray-500 focus:outline-none focus:border-amber-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] font-bold uppercase text-gray-300 block mb-1">
+                          Create Password (Min 6 Characters) *
+                        </label>
+                        <input
+                          type="password"
+                          required
+                          minLength={6}
+                          value={setupPassword}
+                          onChange={e => setSetupPassword(e.target.value)}
+                          placeholder="••••••••"
+                          className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2.5 text-white font-mono placeholder-gray-500 focus:outline-none focus:border-amber-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] font-bold uppercase text-gray-300 block mb-1">
+                          Confirm Password *
+                        </label>
+                        <input
+                          type="password"
+                          required
+                          minLength={6}
+                          value={setupConfirmPassword}
+                          onChange={e => setSetupConfirmPassword(e.target.value)}
+                          placeholder="••••••••"
+                          className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2.5 text-white font-mono placeholder-gray-500 focus:outline-none focus:border-amber-500"
+                        />
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={isSubmittingSetup}
+                        className="w-full py-3 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 disabled:opacity-50 text-slate-950 font-extrabold text-xs rounded-lg transition uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg"
+                      >
+                        {isSubmittingSetup ? (
+                          <RefreshCw className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <ArrowRight className="w-4 h-4" />
+                        )}
+                        <span>{isSubmittingSetup ? 'Initializing...' : 'Complete Super Admin Setup'}</span>
+                      </button>
+                    </form>
+                  ) : (
+                    <form onSubmit={handleLogin} className="space-y-4 text-xs">
+                      <div>
+                        <label className="text-[10px] font-bold uppercase text-gray-300 block mb-1">
+                          {loginRole === 'member'
+                            ? 'Member Code (Username) *'
+                            : loginRole === 'admin'
+                            ? 'Admin Username *'
+                            : 'Root Super Admin Username *'}
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          value={loginUsername}
+                          onChange={e => setLoginUsername(e.target.value)}
+                          placeholder={
+                            loginRole === 'member'
+                              ? 'Enter Member Code'
+                              : loginRole === 'admin'
+                              ? 'Enter Admin Username'
+                              : 'Enter Super Admin Username'
+                          }
+                          className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2.5 text-white font-mono placeholder-gray-500 focus:outline-none focus:border-amber-500"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-[10px] font-bold uppercase text-gray-300">
+                            {loginRole === 'member' ? 'Security PIN / Password *' : 'Account Password *'}
+                          </label>
+                          {loginRole !== 'superadmin' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsForgotMode(true);
+                                setLoginErr('');
+                              }}
+                              className="text-[10px] text-amber-400 hover:underline"
+                            >
+                              Forgot PIN?
+                            </button>
+                          )}
+                        </div>
+                        <input
+                          type="password"
+                          required
+                          value={loginPassword}
+                          onChange={e => setLoginPassword(e.target.value)}
+                          placeholder="••••••••"
+                          className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2.5 text-white font-mono placeholder-gray-500 focus:outline-none focus:border-amber-500"
+                        />
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={isSubmittingLogin}
+                        className="w-full py-3 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 disabled:opacity-50 text-slate-950 font-extrabold text-xs rounded-lg transition uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg"
+                      >
+                        {isSubmittingLogin ? (
+                          <RefreshCw className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <ArrowRight className="w-4 h-4" />
+                        )}
+                        <span>
+                          {loginRole === 'member'
+                            ? 'Sign In to Passbook'
+                            : loginRole === 'admin'
+                            ? 'Open Board Admin Workspace'
+                            : 'Open Super Admin Master Control'}
+                        </span>
+                      </button>
+                    </form>
+                  )}
                 </div>
               )}
             </div>
@@ -1089,12 +933,17 @@ export default function App() {
             systemLogs={systemLogs}
             systemSettings={systemSettings}
             superAdminProfile={superAdminProfile}
-            onUpdateAdminAccounts={handleUpdateAdminAccounts}
-            onUpdateMembers={handleUpdateFullMembersList}
-            onUpdateContributions={handleUpdateContributionsList}
+            onCreateAdmin={handleCreateAdmin}
+            onUpdateAdmin={handleUpdateAdmin}
+            onResetAdminPassword={handleResetAdminPassword}
+            onDeleteAdmin={handleDeleteAdmin}
+            onUpdateMember={handleUpdateMember}
+            onResetMemberPassword={handleResetMemberPassword}
             onUpdateSystemSettings={handleUpdateSystemSettings}
             onUpdateSuperAdminProfile={handleUpdateSuperAdminProfile}
-            onAddSystemLog={addSystemLog}
+            onFactoryReset={handleFactoryReset}
+            onAddSystemLog={handleAddSystemLog}
+            onTabChange={() => refreshRoleData('superadmin', false)}
             triggerToast={triggerToast}
           />
         )}
@@ -1104,7 +953,6 @@ export default function App() {
         {/* ========================================================= */}
         {sessionRole === 'admin' && (
           <div className="space-y-6">
-            {/* Header subbar */}
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-[#1F2937] p-4 rounded-xl border border-amber-500/20 shadow-md">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 font-bold">
@@ -1115,15 +963,20 @@ export default function App() {
                     Board Administrative Workspace
                   </h2>
                   <p className="text-xs text-gray-300">
-                    Logged in as <span className="text-amber-400 font-mono font-bold">{primaryAdmin.username}</span> | Multi-device synced to PostgreSQL
+                    Signed in as{' '}
+                    <span className="text-amber-400 font-mono font-bold">
+                      {currentAdmin?.username || 'Board Admin'}
+                    </span>
                   </p>
                 </div>
               </div>
 
-              {/* Navigation Tabs */}
               <div className="flex flex-wrap gap-2 text-xs font-bold">
                 <button
-                  onClick={() => setActiveAdminTab('members')}
+                  onClick={() => {
+                    setActiveAdminTab('members');
+                    refreshRoleData('admin', false);
+                  }}
                   className={`px-3 py-2 rounded-lg transition ${
                     activeAdminTab === 'members'
                       ? 'bg-amber-500 text-slate-950 font-extrabold shadow'
@@ -1133,58 +986,62 @@ export default function App() {
                   Member Registry
                 </button>
                 <button
-                  onClick={() => setActiveAdminTab('accounts')}
+                  onClick={() => {
+                    setActiveAdminTab('accounts');
+                    refreshRoleData('admin', false);
+                  }}
                   className={`px-3 py-2 rounded-lg transition ${
                     activeAdminTab === 'accounts'
                       ? 'bg-amber-500 text-slate-950 font-extrabold shadow'
                       : 'bg-[#111827] text-gray-300 hover:text-white border border-gray-700'
                   }`}
                 >
-                  Password & Account Management
+                  Password &amp; Account Management
                 </button>
                 <button
-                  onClick={() => setActiveAdminTab('passbook')}
+                  onClick={() => {
+                    setActiveAdminTab('passbook');
+                    refreshRoleData('admin', false);
+                  }}
                   className={`px-3 py-2 rounded-lg transition ${
                     activeAdminTab === 'passbook'
                       ? 'bg-amber-500 text-slate-950 font-extrabold shadow'
                       : 'bg-[#111827] text-gray-300 hover:text-white border border-gray-700'
                   }`}
                 >
-                  Passbooks & Deposits Ledger
+                  Passbooks &amp; Deposits Ledger
                 </button>
               </div>
             </div>
 
-            {/* TAB CONTENT: MEMBERS REGISTRY */}
             {activeAdminTab === 'members' && (
               <ActiveInactiveMembersRegistry
                 members={members}
                 onAddMember={handleAddMember}
-                onModifyMember={handleUpdateMemberDetails}
-                onUpdateMembersList={handleUpdateFullMembersList}
+                onModifyMember={handleUpdateMember}
+                onResetMemberPassword={handleResetMemberPassword}
+                onPurgeMember={handlePurgeMember}
                 onEditTrigger={m => setEditingMember(m)}
                 triggerToast={triggerToast}
               />
             )}
 
-            {/* TAB CONTENT: CUSTOMER ACCOUNT & PASSWORD MANAGEMENT */}
             {activeAdminTab === 'accounts' && (
               <CustomerAccountManagement
                 members={members}
-                onUpdateMember={handleUpdateMemberDetails}
+                onUpdateMember={handleUpdateMember}
                 triggerToast={triggerToast}
               />
             )}
 
-            {/* TAB CONTENT: PASSBOOK & DEPOSITS LEDGER */}
             {activeAdminTab === 'passbook' && (
               <PassbookLedger
                 members={activeMembersList}
                 contributions={contributions}
-                currentMember={currentMember}
                 isAdmin={true}
                 onAddContribution={handleAddContribution}
-                onUpdateContributions={handleUpdateContributionsList}
+                onEditContribution={handleEditContribution}
+                onDeleteContribution={handleDeleteContribution}
                 triggerToast={triggerToast}
               />
             )}
@@ -1192,11 +1049,10 @@ export default function App() {
         )}
 
         {/* ========================================================= */}
-        {/* VIEW 4: MEMBER PASSBOOK & SAVINGS DASHBOARD */}
+        {/* VIEW 4: MEMBER PASSBOOK & SAVINGS DASHBOARD (READ-ONLY) */}
         {/* ========================================================= */}
         {sessionRole === 'member' && currentMember && (
           <div className="space-y-6">
-            {/* Header subbar */}
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-[#1F2937] p-4 rounded-xl border border-amber-500/20 shadow-md">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 font-bold">
@@ -1213,30 +1069,32 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Navigation Tabs */}
               <div className="flex gap-2 text-xs font-bold">
                 <button
-                  onClick={() => setActiveMemberTab('passbook')}
+                  onClick={() => {
+                    setActiveMemberTab('passbook');
+                    refreshRoleData('member', true);
+                  }}
                   className={`px-3 py-2 rounded-lg transition ${
                     activeMemberTab === 'passbook'
                       ? 'bg-amber-500 text-slate-950 font-extrabold shadow'
                       : 'bg-[#111827] text-gray-300 hover:text-white border border-gray-700'
                   }`}
                 >
-                  My Passbook & Ledger
+                  My Passbook &amp; Ledger
                 </button>
               </div>
             </div>
 
-            {/* TAB CONTENT: MEMBER PASSBOOK */}
             {activeMemberTab === 'passbook' && (
               <PassbookLedger
-                members={activeMembersList}
+                members={members}
                 contributions={contributions}
                 currentMember={currentMember}
                 isAdmin={false}
                 onAddContribution={handleAddContribution}
-                onUpdateContributions={handleUpdateContributionsList}
+                onEditContribution={handleEditContribution}
+                onDeleteContribution={handleDeleteContribution}
                 triggerToast={triggerToast}
               />
             )}
@@ -1258,10 +1116,23 @@ export default function App() {
             </div>
 
             <form
-              onSubmit={e => {
+              onSubmit={async e => {
                 e.preventDefault();
-                handleUpdateMemberDetails(editingMember);
-                triggerToast(`Details for ${editingMember.name} updated successfully.`, 'success');
+                if (isSavingMemberModal) return;
+                setIsSavingMemberModal(true);
+                const res = await handleUpdateMember(editingMember.id, {
+                  name: editingMember.name,
+                  phone: editingMember.phone,
+                  email: editingMember.email,
+                  address: editingMember.address,
+                });
+                setIsSavingMemberModal(false);
+                if (res.ok) {
+                  setEditingMember(null);
+                  triggerToast(`Details for ${editingMember.name} updated successfully.`, 'success');
+                } else {
+                  triggerToast(res.error || 'Failed to update member details.', 'danger');
+                }
               }}
               className="space-y-3 text-xs"
             >
@@ -1310,6 +1181,7 @@ export default function App() {
               <div className="flex gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={isSavingMemberModal}
                   onClick={() => setEditingMember(null)}
                   className="flex-1 py-2 bg-gray-800 hover:bg-gray-700 text-gray-300 rounded-lg font-bold transition"
                 >
@@ -1317,9 +1189,11 @@ export default function App() {
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg font-extrabold transition uppercase tracking-wide"
+                  disabled={isSavingMemberModal}
+                  className="flex-1 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 rounded-lg font-extrabold transition uppercase tracking-wide flex items-center justify-center gap-1.5"
                 >
-                  Save Changes
+                  {isSavingMemberModal && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{isSavingMemberModal ? 'Saving...' : 'Save Changes'}</span>
                 </button>
               </div>
             </form>
@@ -1333,8 +1207,8 @@ export default function App() {
           <span>
             © {new Date().getFullYear()} {systemSettings.companyName}. All Rights Reserved.
           </span>
-          <span className="text-gray-300">
-            PostgreSQL Central Database Cluster • Multi-Device Concurrent Session Ready
+          <span className="text-gray-400">
+            Support: {systemSettings.supportPhone} • {systemSettings.supportEmail}
           </span>
         </div>
       </footer>

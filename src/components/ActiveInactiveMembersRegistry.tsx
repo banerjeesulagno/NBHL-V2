@@ -1,12 +1,36 @@
-import React, { useState, useEffect } from 'react';
-import { Users, Search, Edit, Trash2, RotateCcw, AlertTriangle, UserPlus, Trash, UserCheck, UserX, ShieldAlert, X, Key, Lock, CheckCircle, RefreshCw } from 'lucide-react';
-import { Member } from '../types';
+import React, { useState } from 'react';
+import {
+  Search,
+  Edit,
+  Trash2,
+  RotateCcw,
+  AlertTriangle,
+  UserPlus,
+  Trash,
+  UserCheck,
+  UserX,
+  X,
+  Key,
+  CheckCircle,
+  RefreshCw,
+} from 'lucide-react';
+import { ActionResult, Member } from '../types';
 
 interface ActiveInactiveMembersRegistryProps {
   members: Member[];
-  onAddMember: (member: Member) => void;
-  onModifyMember: (member: Member) => void;
-  onUpdateMembersList: (members: Member[]) => void;
+  onAddMember: (payload: {
+    name: string;
+    phone: string;
+    email?: string;
+    address?: string;
+    password: string;
+  }) => Promise<ActionResult<Member>>;
+  onModifyMember: (
+    id: string,
+    payload: Partial<Pick<Member, 'member_code' | 'name' | 'phone' | 'email' | 'address' | 'status' | 'deleted_at' | 'password'>>
+  ) => Promise<ActionResult<Member>>;
+  onResetMemberPassword: (id: string, newPassword: string) => Promise<ActionResult>;
+  onPurgeMember: (id: string) => Promise<ActionResult>;
   onEditTrigger: (member: Member) => void;
   triggerToast: (message: string, type: 'success' | 'danger' | 'info') => void;
 }
@@ -15,11 +39,11 @@ export default function ActiveInactiveMembersRegistry({
   members,
   onAddMember,
   onModifyMember,
-  onUpdateMembersList,
+  onResetMemberPassword,
+  onPurgeMember,
   onEditTrigger,
-  triggerToast
+  triggerToast,
 }: ActiveInactiveMembersRegistryProps) {
-  // Navigation inside Members section: 3 Separate Tabs
   const [registryTab, setRegistryTab] = useState<'active' | 'inactive' | 'deleted'>('active');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -28,104 +52,98 @@ export default function ActiveInactiveMembersRegistry({
     title: string;
     message: string;
     confirmText: string;
-    type: 'danger' | 'warning' | 'success';
-    onConfirm: () => void;
+    onConfirm: () => Promise<void>;
   } | null>(null);
+  const [isConfirmBusy, setIsConfirmBusy] = useState(false);
 
   // Quick Password Reset Modal
   const [quickResetMember, setQuickResetMember] = useState<Member | null>(null);
-  const [newPasswordInput, setNewPasswordInput] = useState('123456');
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [isResettingPin, setIsResettingPin] = useState(false);
 
   // Form Inputs for registering member
   const [regName, setRegName] = useState('');
   const [regPhone, setRegPhone] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regAddress, setRegAddress] = useState('');
-  const [regPassword, setRegPassword] = useState('123456');
+  const [regPassword, setRegPassword] = useState('');
+  const [isRegistering, setIsRegistering] = useState(false);
 
-  // Trigger permanent deletion for deleted members older than 30 days
-  useEffect(() => {
-    let changed = false;
-    const cleanList = members.filter(m => {
-      if (m.status === 'Deleted' && m.deleted_at) {
-        const delDate = new Date(m.deleted_at);
-        const diffTime = new Date().getTime() - delDate.getTime();
-        const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
-        if (diffDays >= 30) {
-          changed = true;
-          return false; // Permanently purge after 30 days
-        }
-      }
-      return true;
-    });
-
-    if (changed) {
-      onUpdateMembersList(cleanList);
-    }
-  }, []);
-
-  const handleRegister = (e: React.FormEvent) => {
+  const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isRegistering) return;
+
     if (!regName.trim() || !regPhone.trim()) {
       triggerToast('Name and Mobile details are required.', 'danger');
       return;
     }
-
-    // Generate unique member code in NBHL0001 format
-    let maxNum = 0;
-    members.forEach(m => {
-      const match = m.member_code.match(/\d+/);
-      if (match) {
-        const parsed = parseInt(match[0], 10);
-        const normalizedVal = parsed >= 1000 ? parsed - 1000 : parsed;
-        if (normalizedVal > maxNum) maxNum = normalizedVal;
-      }
-    });
-    const nextNum = maxNum + 1;
-    const computedCode = `NBHL${String(nextNum).padStart(4, '0')}`;
-    const nextIdNum = members.length > 0 ? Math.max(...members.map(m => parseInt(m.id.replace('m', '')) || 0)) + 1 : 1;
-
-    // Verify duplication
-    if (members.some(m => m.member_code.toUpperCase() === computedCode.toUpperCase())) {
-      triggerToast(`Account Code duplicated! Try again.`, 'danger');
+    if (regPassword.trim().length < 4) {
+      triggerToast('Initial member PIN must be at least 4 characters.', 'danger');
       return;
     }
 
-    const newM: Member = {
-      id: `m${nextIdNum}`,
-      member_code: computedCode,
+    setIsRegistering(true);
+    const res = await onAddMember({
       name: regName.trim(),
       phone: regPhone.trim(),
-      email: regEmail.trim() || `${regName.toLowerCase().replace(/\s+/g, '')}@nbhl.com`,
-      address: regAddress.trim() || 'Kolkata, WB, India',
-      joining_date: new Date().toISOString().split('T')[0],
-      status: 'Active',
-      password: regPassword.trim() || '123456'
-    };
+      email: regEmail.trim() || undefined,
+      address: regAddress.trim() || undefined,
+      password: regPassword.trim(),
+    });
+    setIsRegistering(false);
 
-    onAddMember(newM);
-    setRegName('');
-    setRegPhone('');
-    setRegEmail('');
-    setRegAddress('');
-    setRegPassword('123456');
-    triggerToast(`New Member ${newM.name} successfully registered with Code: ${newM.member_code} & PIN: ${newM.password}!`, 'success');
+    if (res.ok && res.data) {
+      setRegName('');
+      setRegPhone('');
+      setRegEmail('');
+      setRegAddress('');
+      setRegPassword('');
+      triggerToast(
+        `New Member ${res.data.name} enrolled with Code: ${res.data.member_code} and synced to database!`,
+        'success'
+      );
+    } else {
+      triggerToast(res.error || 'Failed to enroll member.', 'danger');
+    }
   };
 
-  const handleApplyQuickPasswordReset = (e: React.FormEvent) => {
+  const handleApplyQuickPasswordReset = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!quickResetMember || !newPasswordInput.trim()) return;
+    if (!quickResetMember || isResettingPin) return;
 
-    const updated = {
-      ...quickResetMember,
-      password: newPasswordInput.trim()
-    };
-    onModifyMember(updated);
-    triggerToast(`Password for ${quickResetMember.name} (${quickResetMember.member_code}) reset to "${newPasswordInput.trim()}"!`, 'success');
-    setQuickResetMember(null);
+    if (newPasswordInput.trim().length < 4) {
+      triggerToast('New PIN must be at least 4 characters long.', 'danger');
+      return;
+    }
+
+    setIsResettingPin(true);
+    const res = await onResetMemberPassword(quickResetMember.id, newPasswordInput.trim());
+    setIsResettingPin(false);
+
+    if (res.ok) {
+      triggerToast(
+        `Security PIN for ${quickResetMember.name} (${quickResetMember.member_code}) updated across all devices.`,
+        'success'
+      );
+      setQuickResetMember(null);
+      setNewPasswordInput('');
+    } else {
+      triggerToast(res.error || 'Failed to reset member PIN.', 'danger');
+    }
   };
 
-  // State filtering
+  const handleStatusChange = async (member: Member, nextStatus: 'Active' | 'Inactive') => {
+    const res = await onModifyMember(member.id, { status: nextStatus });
+    if (res.ok) {
+      triggerToast(
+        `Member ${member.name} marked as ${nextStatus}.`,
+        nextStatus === 'Active' ? 'success' : 'info'
+      );
+    } else {
+      triggerToast(res.error || 'Failed to update member status.', 'danger');
+    }
+  };
+
   const activeMembers = members.filter(m => m.status === 'Active');
   const inactiveMembers = members.filter(m => m.status === 'Inactive');
   const deletedMembers = members.filter(m => m.status === 'Deleted');
@@ -133,17 +151,19 @@ export default function ActiveInactiveMembersRegistry({
   const currentList =
     registryTab === 'active' ? activeMembers : registryTab === 'inactive' ? inactiveMembers : deletedMembers;
 
-  const filteredList = currentList.filter(
-    m =>
-      m.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      m.member_code.toLowerCase().includes(searchQuery.toLowerCase()) ||
+  const filteredList = currentList.filter(m => {
+    const q = searchQuery.toLowerCase();
+    return (
+      m.name.toLowerCase().includes(q) ||
+      m.member_code.toLowerCase().includes(q) ||
       m.phone.includes(searchQuery) ||
-      m.email.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+      m.email.toLowerCase().includes(q)
+    );
+  });
 
   return (
     <div className="space-y-6">
-      {/* 1. MEMBER REGISTRATION ACCORDION / FORM */}
+      {/* 1. MEMBER REGISTRATION FORM */}
       <div className="bg-[#1F2937] p-6 rounded-xl border border-amber-500/20 shadow-xl space-y-4">
         <div className="flex items-center justify-between border-b border-gray-700 pb-3">
           <div className="flex items-center gap-2 text-amber-400">
@@ -152,16 +172,12 @@ export default function ActiveInactiveMembersRegistry({
               Enroll New Cooperative Member
             </h3>
           </div>
-          <span className="text-[10px] text-gray-400 font-mono">
-            Auto ID Sequence format: NBHL0001
-          </span>
+          <span className="text-[10px] text-gray-400 font-mono">Auto ID Sequence: NBHL####</span>
         </div>
 
-        <form onSubmit={handleRegister} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+        <form onSubmit={handleRegister} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs">
           <div>
-            <label className="text-[10px] text-gray-300 font-bold uppercase block mb-1">
-              Member Full Name *
-            </label>
+            <label className="text-[10px] text-gray-300 font-bold uppercase block mb-1">Member Full Name *</label>
             <input
               type="text"
               required
@@ -173,9 +189,7 @@ export default function ActiveInactiveMembersRegistry({
           </div>
 
           <div>
-            <label className="text-[10px] text-gray-300 font-bold uppercase block mb-1">
-              Mobile Contact *
-            </label>
+            <label className="text-[10px] text-gray-300 font-bold uppercase block mb-1">Mobile Contact *</label>
             <input
               type="text"
               required
@@ -187,13 +201,25 @@ export default function ActiveInactiveMembersRegistry({
           </div>
 
           <div>
+            <label className="text-[10px] text-gray-300 font-bold uppercase block mb-1">Email Address</label>
+            <input
+              type="email"
+              placeholder="member@email.com"
+              value={regEmail}
+              onChange={e => setRegEmail(e.target.value)}
+              className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2 text-white placeholder-gray-500 focus:outline-none focus:border-amber-500"
+            />
+          </div>
+
+          <div>
             <label className="text-[10px] text-gray-300 font-bold uppercase block mb-1">
-              Initial Password / PIN *
+              Initial PIN / Password *
             </label>
             <input
               type="text"
               required
-              placeholder="e.g. 123456"
+              minLength={4}
+              placeholder="Min 4 characters"
               value={regPassword}
               onChange={e => setRegPassword(e.target.value)}
               className="w-full bg-[#111827] border border-amber-500/40 rounded-lg px-3 py-2 text-amber-300 font-mono font-bold placeholder-gray-500 focus:outline-none focus:border-amber-500"
@@ -201,9 +227,7 @@ export default function ActiveInactiveMembersRegistry({
           </div>
 
           <div>
-            <label className="text-[10px] text-gray-300 font-bold uppercase block mb-1">
-              Residential Address
-            </label>
+            <label className="text-[10px] text-gray-300 font-bold uppercase block mb-1">Residential Address</label>
             <input
               type="text"
               placeholder="City, State"
@@ -216,10 +240,11 @@ export default function ActiveInactiveMembersRegistry({
           <div className="flex items-end">
             <button
               type="submit"
-              className="w-full py-2.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-extrabold text-xs rounded-lg transition shadow-md uppercase tracking-wider flex items-center justify-center gap-1.5"
+              disabled={isRegistering}
+              className="w-full py-2.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 disabled:opacity-50 text-slate-950 font-extrabold text-xs rounded-lg transition shadow-md uppercase tracking-wider flex items-center justify-center gap-1.5"
             >
-              <UserPlus className="w-4 h-4" />
-              Enroll Member
+              {isRegistering ? <RefreshCw className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
+              <span>{isRegistering ? 'Saving...' : 'Enroll Member'}</span>
             </button>
           </div>
         </form>
@@ -227,15 +252,12 @@ export default function ActiveInactiveMembersRegistry({
 
       {/* 2. REGISTRY TABLE WITH 3 TABS: ACTIVE | INACTIVE | DELETED */}
       <div className="bg-[#1F2937] rounded-xl border border-amber-500/20 shadow-xl overflow-hidden">
-        {/* TAB CONTROLS HEADER */}
         <div className="p-4 border-b border-gray-700 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-          <div className="flex items-center gap-2 bg-[#111827] p-1 rounded-lg border border-gray-700 text-xs font-bold">
+          <div className="flex flex-wrap items-center gap-2 bg-[#111827] p-1 rounded-lg border border-gray-700 text-xs font-bold">
             <button
               onClick={() => setRegistryTab('active')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md transition ${
-                registryTab === 'active'
-                  ? 'bg-emerald-600 text-white shadow'
-                  : 'text-gray-400 hover:text-white'
+                registryTab === 'active' ? 'bg-emerald-600 text-white shadow' : 'text-gray-400 hover:text-white'
               }`}
             >
               <UserCheck className="w-3.5 h-3.5" />
@@ -245,9 +267,7 @@ export default function ActiveInactiveMembersRegistry({
             <button
               onClick={() => setRegistryTab('inactive')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md transition ${
-                registryTab === 'inactive'
-                  ? 'bg-amber-600 text-white shadow'
-                  : 'text-gray-400 hover:text-white'
+                registryTab === 'inactive' ? 'bg-amber-600 text-white shadow' : 'text-gray-400 hover:text-white'
               }`}
             >
               <UserX className="w-3.5 h-3.5" />
@@ -257,9 +277,7 @@ export default function ActiveInactiveMembersRegistry({
             <button
               onClick={() => setRegistryTab('deleted')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md transition ${
-                registryTab === 'deleted'
-                  ? 'bg-rose-700 text-white shadow'
-                  : 'text-gray-400 hover:text-white'
+                registryTab === 'deleted' ? 'bg-rose-700 text-white shadow' : 'text-gray-400 hover:text-white'
               }`}
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -267,7 +285,6 @@ export default function ActiveInactiveMembersRegistry({
             </button>
           </div>
 
-          {/* Search box */}
           <div className="relative w-full md:w-64">
             <input
               type="text"
@@ -280,7 +297,6 @@ export default function ActiveInactiveMembersRegistry({
           </div>
         </div>
 
-        {/* TABLE CONTENT */}
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
@@ -288,7 +304,7 @@ export default function ActiveInactiveMembersRegistry({
                 <th className="p-3 font-bold">Member Code</th>
                 <th className="p-3 font-bold">Full Name</th>
                 <th className="p-3 font-bold">Mobile Phone</th>
-                <th className="p-3 font-bold">Current PIN / Password</th>
+                <th className="p-3 font-bold">Security PIN</th>
                 <th className="p-3 font-bold">Joining Date</th>
                 <th className="p-3 font-bold text-center">Status</th>
                 <th className="p-3 font-bold text-center">Management Actions</th>
@@ -304,9 +320,7 @@ export default function ActiveInactiveMembersRegistry({
               ) : (
                 filteredList.map(m => (
                   <tr key={m.id} className="hover:bg-gray-800/40 transition-colors">
-                    <td className="p-3 font-mono font-bold text-amber-400 text-xs">
-                      {m.member_code}
-                    </td>
+                    <td className="p-3 font-mono font-bold text-amber-400 text-xs">{m.member_code}</td>
                     <td className="p-3 font-semibold text-gray-200">
                       <div>{m.name}</div>
                       <div className="text-[10px] text-gray-400 font-normal">{m.email}</div>
@@ -314,14 +328,14 @@ export default function ActiveInactiveMembersRegistry({
                     <td className="p-3 text-gray-300 font-mono">{m.phone}</td>
                     <td className="p-3 font-mono text-emerald-400 font-bold">
                       <div className="flex items-center gap-1.5">
-                        <span>{m.password || '••••••'}</span>
+                        <span className="text-gray-400">Encrypted</span>
                         <button
                           onClick={() => {
                             setQuickResetMember(m);
-                            setNewPasswordInput('123456');
+                            setNewPasswordInput('');
                           }}
                           title="Reset member password"
-                          className="p-1 text-gray-400 hover:text-amber-400 bg-[#111827] rounded border border-gray-700 transition"
+                          className="p-1 text-gray-300 hover:text-amber-400 bg-[#111827] rounded border border-gray-700 transition"
                         >
                           <Key className="w-3 h-3" />
                         </button>
@@ -343,7 +357,6 @@ export default function ActiveInactiveMembersRegistry({
                     </td>
                     <td className="p-3 text-center">
                       <div className="flex items-center justify-center gap-1.5">
-                        {/* Edit Details */}
                         <button
                           onClick={() => onEditTrigger(m)}
                           className="p-1.5 bg-[#111827] hover:bg-gray-800 text-gray-300 hover:text-white rounded border border-gray-700 transition"
@@ -352,13 +365,9 @@ export default function ActiveInactiveMembersRegistry({
                           <Edit className="w-3.5 h-3.5" />
                         </button>
 
-                        {/* Toggle Active/Inactive */}
                         {m.status === 'Active' && (
                           <button
-                            onClick={() => {
-                              onModifyMember({ ...m, status: 'Inactive' });
-                              triggerToast(`Member ${m.name} marked as Inactive.`, 'info');
-                            }}
+                            onClick={() => handleStatusChange(m, 'Inactive')}
                             className="p-1.5 bg-amber-950/60 hover:bg-amber-900 text-amber-300 rounded border border-amber-800 transition"
                             title="Deactivate account"
                           >
@@ -368,10 +377,7 @@ export default function ActiveInactiveMembersRegistry({
 
                         {m.status === 'Inactive' && (
                           <button
-                            onClick={() => {
-                              onModifyMember({ ...m, status: 'Active' });
-                              triggerToast(`Member ${m.name} reactivated!`, 'success');
-                            }}
+                            onClick={() => handleStatusChange(m, 'Active')}
                             className="p-1.5 bg-emerald-950/60 hover:bg-emerald-900 text-emerald-300 rounded border border-emerald-800 transition"
                             title="Activate account"
                           >
@@ -379,24 +385,27 @@ export default function ActiveInactiveMembersRegistry({
                           </button>
                         )}
 
-                        {/* Soft Delete */}
                         {m.status !== 'Deleted' && (
                           <button
                             onClick={() => {
                               setConfirmDialog({
                                 title: 'Move Member to Deleted Recycle Bin',
-                                message: `Are you sure you want to soft-delete member ${m.name} (${m.member_code})? The member can be restored within 30 days.`,
+                                message: `Are you sure you want to soft-delete member ${m.name} (${m.member_code})? The member can be restored later.`,
                                 confirmText: 'Move to Recycle Bin',
-                                type: 'danger',
-                                onConfirm: () => {
-                                  onModifyMember({
-                                    ...m,
+                                onConfirm: async () => {
+                                  setIsConfirmBusy(true);
+                                  const res = await onModifyMember(m.id, {
                                     status: 'Deleted',
-                                    deleted_at: new Date().toISOString()
+                                    deleted_at: new Date().toISOString(),
                                   });
-                                  triggerToast(`Member ${m.name} moved to Deleted Recycle Bin.`, 'info');
-                                  setConfirmDialog(null);
-                                }
+                                  setIsConfirmBusy(false);
+                                  if (res.ok) {
+                                    triggerToast(`Member ${m.name} moved to Deleted Recycle Bin.`, 'info');
+                                    setConfirmDialog(null);
+                                  } else {
+                                    triggerToast(res.error || 'Failed to soft-delete member.', 'danger');
+                                  }
+                                },
                               });
                             }}
                             className="p-1.5 bg-rose-950/60 hover:bg-rose-900 text-rose-300 rounded border border-rose-800 transition"
@@ -406,18 +415,10 @@ export default function ActiveInactiveMembersRegistry({
                           </button>
                         )}
 
-                        {/* Restore or Permanent Delete from Recycle Bin */}
                         {m.status === 'Deleted' && (
                           <>
                             <button
-                              onClick={() => {
-                                onModifyMember({
-                                  ...m,
-                                  status: 'Active',
-                                  deleted_at: undefined
-                                });
-                                triggerToast(`Member ${m.name} restored to Active state!`, 'success');
-                              }}
+                              onClick={() => handleStatusChange(m, 'Active')}
                               className="p-1.5 bg-emerald-950/60 hover:bg-emerald-900 text-emerald-300 rounded border border-emerald-800 transition flex items-center gap-1"
                               title="Restore account"
                             >
@@ -429,15 +430,19 @@ export default function ActiveInactiveMembersRegistry({
                               onClick={() => {
                                 setConfirmDialog({
                                   title: 'Permanent Database Purge',
-                                  message: `Permanently delete member ${m.name} (${m.member_code}) from PostgreSQL database? This action is irreversible.`,
+                                  message: `Permanently delete member ${m.name} (${m.member_code}) and their associated passbook records? This action is irreversible.`,
                                   confirmText: 'Permanent Delete',
-                                  type: 'danger',
-                                  onConfirm: () => {
-                                    const purged = members.filter(item => item.id !== m.id);
-                                    onUpdateMembersList(purged);
-                                    triggerToast(`Member ${m.name} permanently purged from database.`, 'danger');
-                                    setConfirmDialog(null);
-                                  }
+                                  onConfirm: async () => {
+                                    setIsConfirmBusy(true);
+                                    const res = await onPurgeMember(m.id);
+                                    setIsConfirmBusy(false);
+                                    if (res.ok) {
+                                      triggerToast(`Member ${m.name} permanently purged.`, 'info');
+                                      setConfirmDialog(null);
+                                    } else {
+                                      triggerToast(res.error || 'Failed to purge member.', 'danger');
+                                    }
+                                  },
                                 });
                               }}
                               className="p-1.5 bg-red-900 hover:bg-red-800 text-white rounded border border-red-700 transition"
@@ -479,7 +484,7 @@ export default function ActiveInactiveMembersRegistry({
                 <span className="text-amber-400 font-mono font-bold">{quickResetMember.member_code}</span>).
               </p>
               <p className="text-[10px] text-gray-400">
-                New password will take effect immediately on all member devices.
+                New password takes effect immediately across web and mobile devices.
               </p>
             </div>
 
@@ -491,16 +496,20 @@ export default function ActiveInactiveMembersRegistry({
                   </label>
                   <button
                     type="button"
-                    onClick={() => setNewPasswordInput('123456')}
+                    onClick={() =>
+                      setNewPasswordInput(Math.floor(100000 + Math.random() * 900000).toString())
+                    }
                     className="text-[10px] text-amber-400 hover:underline flex items-center gap-1"
                   >
                     <RefreshCw className="w-3 h-3" />
-                    Use Default (123456)
+                    Generate 6-Digit PIN
                   </button>
                 </div>
                 <input
                   type="text"
                   required
+                  minLength={4}
+                  placeholder="Enter new PIN (min 4 chars)"
                   value={newPasswordInput}
                   onChange={e => setNewPasswordInput(e.target.value)}
                   className="w-full bg-[#111827] border border-amber-500/40 rounded-lg px-3 py-2 text-emerald-300 font-mono font-bold focus:outline-none focus:border-amber-500 text-sm"
@@ -510,6 +519,7 @@ export default function ActiveInactiveMembersRegistry({
               <div className="flex gap-2">
                 <button
                   type="button"
+                  disabled={isResettingPin}
                   onClick={() => setQuickResetMember(null)}
                   className="flex-1 py-2 bg-gray-800 hover:bg-gray-700 text-gray-300 rounded-lg font-bold transition"
                 >
@@ -517,10 +527,15 @@ export default function ActiveInactiveMembersRegistry({
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg font-extrabold transition uppercase tracking-wide flex items-center justify-center gap-1.5"
+                  disabled={isResettingPin}
+                  className="flex-1 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 rounded-lg font-extrabold transition uppercase tracking-wide flex items-center justify-center gap-1.5"
                 >
-                  <CheckCircle className="w-4 h-4" />
-                  Save & Apply
+                  {isResettingPin ? (
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <CheckCircle className="w-4 h-4" />
+                  )}
+                  <span>{isResettingPin ? 'Saving...' : 'Save & Apply'}</span>
                 </button>
               </div>
             </form>
@@ -539,16 +554,19 @@ export default function ActiveInactiveMembersRegistry({
             <p className="text-xs text-gray-300 leading-relaxed">{confirmDialog.message}</p>
             <div className="flex gap-2 pt-2">
               <button
+                disabled={isConfirmBusy}
                 onClick={() => setConfirmDialog(null)}
                 className="flex-1 py-2 bg-gray-800 hover:bg-gray-700 text-gray-300 rounded-lg text-xs font-bold transition"
               >
                 Cancel
               </button>
               <button
+                disabled={isConfirmBusy}
                 onClick={confirmDialog.onConfirm}
-                className="flex-1 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-bold transition uppercase tracking-wider"
+                className="flex-1 py-2 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white rounded-lg text-xs font-bold transition uppercase tracking-wider flex items-center justify-center gap-1.5"
               >
-                {confirmDialog.confirmText}
+                {isConfirmBusy && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                <span>{isConfirmBusy ? 'Processing...' : confirmDialog.confirmText}</span>
               </button>
             </div>
           </div>

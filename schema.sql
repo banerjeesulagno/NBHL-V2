@@ -1,6 +1,6 @@
--- NBHL PostgreSQL Production Database Schema
--- Multi-Device Synchronized Savings & Member Contribution Management
--- Secure Hash Encrypted Authentication (No Plaintext Passwords)
+-- NBHL (Nijo Bhumi Housing Ltd) PostgreSQL Production Schema
+-- Compatible with Supabase PostgreSQL, Neon, Vercel Postgres, and standard PostgreSQL 14+
+-- All passwords are stored exclusively as salted bcrypt hashes (never plaintext).
 
 CREATE TABLE IF NOT EXISTS members (
     id VARCHAR(64) PRIMARY KEY,
@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS contributions (
 CREATE INDEX IF NOT EXISTS idx_contributions_member_id ON contributions(member_id);
 CREATE INDEX IF NOT EXISTS idx_contributions_member_code ON contributions(member_code);
 CREATE INDEX IF NOT EXISTS idx_contributions_status ON contributions(status);
-CREATE INDEX IF NOT EXISTS idx_contributions_payment_date ON contributions(payment_date);
+CREATE INDEX IF NOT EXISTS idx_contributions_payment_date ON contributions(payment_date DESC);
 
 CREATE TABLE IF NOT EXISTS admin_accounts (
     id VARCHAR(64) PRIMARY KEY,
@@ -57,9 +57,9 @@ CREATE TABLE IF NOT EXISTS admin_accounts (
 
 CREATE TABLE IF NOT EXISTS superadmin_profile (
     id VARCHAR(64) PRIMARY KEY DEFAULT 'root_superadmin',
-    username VARCHAR(64) NOT NULL DEFAULT 'Sulagno',
+    username VARCHAR(64) NOT NULL,
     password_hash VARCHAR(255) NOT NULL,
-    is_default_password BOOLEAN DEFAULT TRUE,
+    is_default_password BOOLEAN DEFAULT FALSE,
     last_login TIMESTAMPTZ,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
@@ -77,18 +77,18 @@ CREATE INDEX IF NOT EXISTS idx_system_logs_timestamp ON system_logs(timestamp DE
 
 CREATE TABLE IF NOT EXISTS system_settings (
     id VARCHAR(64) PRIMARY KEY DEFAULT 'global_settings',
-    company_name VARCHAR(255) NOT NULL DEFAULT 'Nijo Bhumi Home Land (NBHL)',
-    support_email VARCHAR(255) NOT NULL DEFAULT 'support@nbhl.com',
+    company_name VARCHAR(255) NOT NULL DEFAULT 'Nijo Bhumi Housing Ltd (NBHL)',
+    support_email VARCHAR(255) NOT NULL DEFAULT 'contact@nbhl.com',
     support_phone VARCHAR(64) NOT NULL DEFAULT '+91 90050 12345',
     maintenance_mode BOOLEAN DEFAULT FALSE,
-    allow_member_registration BOOLEAN DEFAULT TRUE,
+    allow_member_registration BOOLEAN DEFAULT FALSE,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS user_sessions (
     token VARCHAR(128) PRIMARY KEY,
     user_id VARCHAR(64) NOT NULL,
-    role VARCHAR(32) NOT NULL,
+    role VARCHAR(32) NOT NULL CHECK (role IN ('member', 'admin', 'superadmin')),
     device_info TEXT,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     last_activity TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
@@ -96,3 +96,9 @@ CREATE TABLE IF NOT EXISTS user_sessions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_expires_at ON user_sessions(expires_at);
+
+-- Default global settings row (safe to re-run)
+INSERT INTO system_settings (id, company_name, support_email, support_phone, maintenance_mode, allow_member_registration)
+VALUES ('global_settings', 'Nijo Bhumi Housing Ltd (NBHL)', 'contact@nbhl.com', '+91 90050 12345', FALSE, FALSE)
+ON CONFLICT (id) DO NOTHING;

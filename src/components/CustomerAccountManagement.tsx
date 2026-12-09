@@ -1,17 +1,32 @@
 import React, { useState } from 'react';
-import { Search, Lock, User, CheckCircle, RefreshCw, UserCheck, UserX, ShieldCheck, Key, Eye, EyeOff, Sparkles } from 'lucide-react';
-import { Member } from '../types';
+import {
+  Search,
+  Lock,
+  CheckCircle,
+  RefreshCw,
+  UserCheck,
+  UserX,
+  ShieldCheck,
+  Key,
+  Eye,
+  EyeOff,
+  Sparkles,
+} from 'lucide-react';
+import { ActionResult, Member } from '../types';
 
 interface CustomerAccountManagementProps {
   members: Member[];
-  onUpdateMember: (updatedMember: Member) => void;
+  onUpdateMember: (
+    id: string,
+    payload: Partial<Pick<Member, 'member_code' | 'name' | 'status' | 'deleted_at' | 'password'>>
+  ) => Promise<ActionResult<Member>>;
   triggerToast: (message: string, type: 'success' | 'danger' | 'info') => void;
 }
 
 export default function CustomerAccountManagement({
   members,
   onUpdateMember,
-  triggerToast
+  triggerToast,
 }: CustomerAccountManagementProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedMemberId, setSelectedMemberId] = useState<string>('');
@@ -22,6 +37,7 @@ export default function CustomerAccountManagement({
   const [showPassword, setShowPassword] = useState(false);
   const [newName, setNewName] = useState('');
   const [status, setStatus] = useState<'Active' | 'Inactive' | 'Deleted'>('Active');
+  const [isSaving, setIsSaving] = useState(false);
 
   const filteredMembers = members.filter(
     m =>
@@ -35,18 +51,9 @@ export default function CustomerAccountManagement({
   const handleSelectMember = (m: Member) => {
     setSelectedMemberId(m.id);
     setNewUsername(m.member_code);
-    setNewPassword(m.password || '123456');
+    setNewPassword(''); // Leave blank unless admin explicitly wants to reset PIN
     setNewName(m.name);
     setStatus(m.status);
-  };
-
-  const handleQuickResetPassword = () => {
-    if (!selectedMember) {
-      triggerToast('Please select a customer first.', 'danger');
-      return;
-    }
-    setNewPassword('123456');
-    triggerToast('Password reset input set to default "123456". Click Save to apply.', 'info');
   };
 
   const handleGenerateRandomPin = () => {
@@ -62,8 +69,8 @@ export default function CustomerAccountManagement({
 
   const handleSaveChanges = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedMember) {
-      triggerToast('Please search and select a customer first.', 'danger');
+    if (!selectedMember || isSaving) {
+      if (!selectedMember) triggerToast('Please search and select a customer first.', 'danger');
       return;
     }
     if (!newUsername.trim()) {
@@ -74,48 +81,55 @@ export default function CustomerAccountManagement({
       triggerToast('Customer Name cannot be empty.', 'danger');
       return;
     }
-    if (!newPassword.trim()) {
-      triggerToast('Password cannot be empty.', 'danger');
+    if (newPassword.trim() && newPassword.trim().length < 4) {
+      triggerToast('New PIN/password must be at least 4 characters.', 'danger');
       return;
     }
 
-    // Check code duplication among other members
-    const isDuplicateCode = members.some(
-      m => m.id !== selectedMember.id && m.member_code.toUpperCase() === newUsername.trim().toUpperCase()
-    );
-    if (isDuplicateCode) {
-      triggerToast(`Account Code / Username "${newUsername}" is already occupied by another member.`, 'danger');
-      return;
-    }
-
-    const updated: Member = {
-      ...selectedMember,
-      member_code: newUsername.trim(),
+    const payload: Partial<Pick<Member, 'member_code' | 'name' | 'status' | 'deleted_at' | 'password'>> = {
+      member_code: newUsername.trim().toUpperCase(),
       name: newName.trim(),
-      password: newPassword.trim(),
-      status: status,
-      deleted_at: status === 'Deleted' ? (selectedMember.deleted_at || new Date().toISOString()) : undefined
+      status,
+      deleted_at: status === 'Deleted' ? selectedMember.deleted_at || new Date().toISOString() : undefined,
     };
 
-    onUpdateMember(updated);
-    triggerToast(`Customer credentials updated immediately for ${updated.name}! Password/PIN set to "${newPassword.trim()}".`, 'success');
+    if (newPassword.trim()) {
+      payload.password = newPassword.trim();
+    }
+
+    setIsSaving(true);
+    const res = await onUpdateMember(selectedMember.id, payload);
+    setIsSaving(false);
+
+    if (res.ok && res.data) {
+      setNewPassword('');
+      triggerToast(
+        payload.password
+          ? `Member ${res.data.name} updated and new PIN applied across all devices.`
+          : `Member profile for ${res.data.name} updated across all devices.`,
+        'success'
+      );
+    } else {
+      triggerToast(res.error || 'Failed to update customer credentials.', 'danger');
+    }
   };
 
-  const handleToggleStatus = (newStatus: 'Active' | 'Inactive') => {
-    if (!selectedMember) return;
-    setStatus(newStatus);
-    const updated: Member = {
-      ...selectedMember,
-      status: newStatus,
-      deleted_at: undefined
-    };
-    onUpdateMember(updated);
-    triggerToast(`Account status for ${selectedMember.name} set to ${newStatus} on all devices.`, 'info');
+  const handleToggleStatus = async (newStatus: 'Active' | 'Inactive') => {
+    if (!selectedMember || isSaving) return;
+    setIsSaving(true);
+    const res = await onUpdateMember(selectedMember.id, { status: newStatus });
+    setIsSaving(false);
+
+    if (res.ok) {
+      setStatus(newStatus);
+      triggerToast(`Account status for ${selectedMember.name} set to ${newStatus} across all devices.`, 'info');
+    } else {
+      triggerToast(res.error || 'Failed to update account status.', 'danger');
+    }
   };
 
   return (
     <div className="bg-[#1F2937] rounded-xl border border-amber-500/20 shadow-xl overflow-hidden p-6 space-y-6">
-      {/* CARD HEADER */}
       <div className="border-b border-gray-700 pb-4">
         <div className="flex items-center gap-2 mb-1 text-amber-400">
           <ShieldCheck className="w-5 h-5 text-amber-400" />
@@ -139,7 +153,7 @@ export default function CustomerAccountManagement({
           <div className="relative">
             <input
               type="text"
-              placeholder="Search by code (NBHL0001), name or phone..."
+              placeholder="Search by member code, name or phone..."
               value={searchTerm}
               onChange={e => setSearchTerm(e.target.value)}
               className="w-full bg-[#111827] border border-gray-700 rounded-lg pl-9 pr-3 py-2 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-amber-500 font-sans"
@@ -147,7 +161,6 @@ export default function CustomerAccountManagement({
             <Search className="w-4 h-4 text-gray-400 absolute left-3 top-2.5" />
           </div>
 
-          {/* Members list */}
           <div className="max-h-[360px] overflow-y-auto divide-y divide-gray-800 border border-gray-700 rounded-lg bg-[#111827]">
             {filteredMembers.length === 0 ? (
               <div className="p-4 text-center text-xs text-gray-400">No member accounts matched your query.</div>
@@ -166,7 +179,7 @@ export default function CustomerAccountManagement({
                       <span className="font-mono font-bold text-xs text-amber-400">{m.member_code}</span>
                       <span className="text-xs font-semibold text-gray-200">{m.name}</span>
                     </div>
-                    <div className="text-[10px] text-gray-400 mt-0.5">{m.phone} | PIN: {m.password || '••••••'}</div>
+                    <div className="text-[10px] text-gray-400 mt-0.5">{m.phone}</div>
                   </div>
 
                   <span
@@ -237,39 +250,28 @@ export default function CustomerAccountManagement({
 
               {/* PASSWORD MANAGEMENT BOX */}
               <div className="p-4 bg-[#111827] rounded-xl border border-amber-500/30 space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <label className="text-[10px] font-bold uppercase text-amber-300 tracking-wider flex items-center gap-1.5">
                     <Lock className="w-3.5 h-3.5 text-amber-400" />
-                    Member Login Password / Security PIN
+                    Reset Member PIN / Password (Optional)
                   </label>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={handleGenerateRandomPin}
-                      className="text-[10px] bg-indigo-950 text-indigo-300 border border-indigo-700 px-2 py-0.5 rounded hover:bg-indigo-900 transition flex items-center gap-1"
-                    >
-                      <Sparkles className="w-3 h-3" />
-                      Generate PIN
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleQuickResetPassword}
-                      className="text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded hover:bg-amber-500/30 transition flex items-center gap-1"
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                      Default (123456)
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={handleGenerateRandomPin}
+                    className="text-[10px] bg-indigo-950 text-indigo-300 border border-indigo-700 px-2 py-0.5 rounded hover:bg-indigo-900 transition flex items-center gap-1"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    Generate 6-Digit PIN
+                  </button>
                 </div>
 
                 <div className="relative">
                   <input
                     type={showPassword ? 'text' : 'password'}
-                    required
                     value={newPassword}
                     onChange={e => setNewPassword(e.target.value)}
-                    placeholder="Enter new password or PIN"
-                    className="w-full bg-[#1F2937] border border-gray-700 rounded-lg pl-3 pr-10 py-2.5 text-sm font-mono text-emerald-300 font-bold focus:outline-none focus:border-amber-500"
+                    placeholder="Leave blank to keep existing PIN, or enter new PIN"
+                    className="w-full bg-[#1F2937] border border-gray-700 rounded-lg pl-3 pr-10 py-2.5 text-sm font-mono text-emerald-300 font-bold placeholder-gray-500 focus:outline-none focus:border-amber-500"
                   />
                   <button
                     type="button"
@@ -280,18 +282,17 @@ export default function CustomerAccountManagement({
                   </button>
                 </div>
                 <p className="text-[10px] text-gray-400">
-                  Password changes take effect immediately on all devices simultaneously.
+                  Existing passwords are securely encrypted and never shown. Enter a new PIN only when resetting access.
                 </p>
               </div>
 
               {/* STATUS CONTROLS */}
               <div>
-                <label className="text-[10px] font-bold uppercase text-gray-300 block mb-1.5">
-                  Account Status
-                </label>
+                <label className="text-[10px] font-bold uppercase text-gray-300 block mb-1.5">Account Status</label>
                 <div className="flex gap-2">
                   <button
                     type="button"
+                    disabled={isSaving}
                     onClick={() => handleToggleStatus('Active')}
                     className={`flex-1 py-2 px-3 rounded-lg text-xs font-bold border transition flex items-center justify-center gap-1.5 ${
                       status === 'Active'
@@ -304,6 +305,7 @@ export default function CustomerAccountManagement({
                   </button>
                   <button
                     type="button"
+                    disabled={isSaving}
                     onClick={() => handleToggleStatus('Inactive')}
                     className={`flex-1 py-2 px-3 rounded-lg text-xs font-bold border transition flex items-center justify-center gap-1.5 ${
                       status === 'Inactive'
@@ -320,10 +322,11 @@ export default function CustomerAccountManagement({
               {/* SAVE BUTTON */}
               <button
                 type="submit"
-                className="w-full py-3 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-extrabold text-xs rounded-lg transition shadow-lg uppercase tracking-wider flex items-center justify-center gap-2 mt-4"
+                disabled={isSaving}
+                className="w-full py-3 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 disabled:opacity-50 text-slate-950 font-extrabold text-xs rounded-lg transition shadow-lg uppercase tracking-wider flex items-center justify-center gap-2 mt-4"
               >
-                <CheckCircle className="w-4 h-4" />
-                Save & Apply Credentials to Central Database
+                {isSaving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
+                <span>{isSaving ? 'Saving to Database...' : 'Save & Apply Credentials to Central Database'}</span>
               </button>
             </form>
           )}

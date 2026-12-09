@@ -1,14 +1,36 @@
 import React, { useState } from 'react';
-import { Landmark, CheckCircle, Calendar, Plus, Search, Edit2, Trash, X, Save, AlertTriangle, UserCheck } from 'lucide-react';
-import { Contribution, Member } from '../types';
+import {
+  Landmark,
+  CheckCircle,
+  Calendar,
+  Plus,
+  Search,
+  Edit2,
+  Trash,
+  X,
+  AlertTriangle,
+  RefreshCw,
+} from 'lucide-react';
+import { ActionResult, Contribution, Member } from '../types';
 
 interface PassbookLedgerProps {
   contributions: Contribution[];
   members: Member[];
   currentMember?: Member;
   isAdmin?: boolean;
-  onAddContribution: (c: Contribution) => void;
-  onUpdateContributions: (cs: Contribution[]) => void;
+  onAddContribution: (payload: {
+    member_id: string;
+    amount: number;
+    payment_date: string;
+    payment_method: string;
+    reference_number: string;
+    notes: string;
+  }) => Promise<ActionResult<Contribution>>;
+  onEditContribution: (
+    id: string,
+    payload: Partial<Pick<Contribution, 'amount' | 'payment_date' | 'payment_method' | 'reference_number' | 'status' | 'notes'>>
+  ) => Promise<ActionResult<Contribution>>;
+  onDeleteContribution: (id: string) => Promise<ActionResult>;
   triggerToast: (message: string, type: 'success' | 'danger' | 'info') => void;
 }
 
@@ -18,36 +40,45 @@ export default function PassbookLedger({
   currentMember,
   isAdmin = true,
   onAddContribution,
-  onUpdateContributions,
-  triggerToast
+  onEditContribution,
+  onDeleteContribution,
+  triggerToast,
 }: PassbookLedgerProps) {
-  // Input fields for Adding Deposit
+  // Input fields for Adding Deposit (Admin only)
   const [recMemberId, setRecMemberId] = useState(currentMember ? currentMember.id : '');
   const [recAmount, setRecAmount] = useState('');
+  const [recDate, setRecDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [recMethod, setRecMethod] = useState('Bank Transfer');
   const [recRef, setRecRef] = useState('');
   const [recNotes, setRecNotes] = useState('');
+  const [isSubmittingAdd, setIsSubmittingAdd] = useState(false);
 
-  // Editing state for an existing Contribution
+  // Editing state for an existing Contribution (Admin only)
   const [editingContribution, setEditingContribution] = useState<Contribution | null>(null);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
 
-  // Custom alert/confirmation modal state
+  // Confirmation modal state
   const [confirmDialog, setConfirmDialog] = useState<{
     title: string;
     message: string;
     confirmText: string;
-    onConfirm: () => void;
+    onConfirm: () => Promise<void>;
   } | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // Search and Filter fields
   const [ledgerSearch, setLedgerSearch] = useState('');
   const [ledgerStatusFilter, setLedgerStatusFilter] = useState<'All' | 'Approved' | 'Pending' | 'Rejected'>('All');
 
-  // Filter contributions based on whether this is an individual member view or admin ledger view
+  // Filter contributions based on member vs admin view
   const relevantContributions = isAdmin
     ? contributions
     : currentMember
-    ? contributions.filter(c => c.member_id === currentMember.id || c.member_code.toUpperCase() === currentMember.member_code.toUpperCase())
+    ? contributions.filter(
+        c =>
+          c.member_id === currentMember.id ||
+          c.member_code.toUpperCase() === currentMember.member_code.toUpperCase()
+      )
     : contributions;
 
   // Stats calculation
@@ -63,90 +94,94 @@ export default function PassbookLedger({
     return list[0];
   };
 
-  const handleRecordCounterDeposit = (e: React.FormEvent) => {
+  const handleRecordCounterDeposit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!recMemberId || !recAmount || !recRef) {
-      triggerToast('Select a member, amount, and reference code.', 'danger');
+    if (!isAdmin || isSubmittingAdd) return;
+
+    const numericAmount = parseFloat(recAmount);
+    if (!recMemberId || !Number.isFinite(numericAmount) || numericAmount <= 0 || !recRef.trim()) {
+      triggerToast('Select a member, valid amount, and receipt reference code.', 'danger');
       return;
     }
 
-    const matchMember = members.find(m => m.id === recMemberId) || (currentMember?.id === recMemberId ? currentMember : null);
-    if (!matchMember) return;
-
-    const duplicate = contributions.some(c => c.reference_number.toUpperCase() === recRef.trim().toUpperCase());
-    if (duplicate) {
-      triggerToast('Transaction receipt reference code already logged in ledger.', 'danger');
-      return;
-    }
-
-    const newC: Contribution = {
-      id: `c${new Date().getTime()}`,
-      member_id: matchMember.id,
-      member_code: matchMember.member_code,
-      member_name: matchMember.name,
-      amount: parseFloat(recAmount),
-      payment_date: new Date().toISOString().split('T')[0],
+    setIsSubmittingAdd(true);
+    const res = await onAddContribution({
+      member_id: recMemberId,
+      amount: numericAmount,
+      payment_date: recDate || new Date().toISOString().split('T')[0],
       payment_method: recMethod,
       reference_number: recRef.toUpperCase().trim(),
-      status: 'Approved',
       notes: recNotes.trim() || 'Teller counter deposit',
-      submitted_at: new Date().toISOString(),
-      action_taken_by: isAdmin ? 'NBHL Board Secretary' : 'Member Self-Service Submission'
-    };
+    });
+    setIsSubmittingAdd(false);
 
-    onAddContribution(newC);
-    setRecAmount('');
-    setRecRef('');
-    setRecNotes('');
-    triggerToast(`Deposit of ₹${parseFloat(recAmount).toLocaleString()} recorded successfully!`, 'success');
+    if (res.ok) {
+      setRecAmount('');
+      setRecRef('');
+      setRecNotes('');
+      triggerToast(`Deposit of ₹${numericAmount.toLocaleString()} saved to shared ledger!`, 'success');
+    } else {
+      triggerToast(res.error || 'Failed to save deposit.', 'danger');
+    }
   };
 
   const handleEditClick = (c: Contribution) => {
     setEditingContribution({ ...c });
   };
 
-  const handleUpdateContribution = (e: React.FormEvent) => {
+  const handleUpdateContribution = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingContribution) return;
+    if (!isAdmin || !editingContribution || isSavingEdit) return;
 
-    if (!editingContribution.reference_number || !editingContribution.amount) {
-      triggerToast('Required fields amount and reference are missing.', 'danger');
+    if (!editingContribution.reference_number.trim() || !editingContribution.amount || editingContribution.amount <= 0) {
+      triggerToast('Valid amount and receipt reference ID are required.', 'danger');
       return;
     }
 
-    const duplicate = contributions.some(
-      c => c.id !== editingContribution.id && c.reference_number.toUpperCase() === editingContribution.reference_number.trim().toUpperCase()
-    );
-    if (duplicate) {
-      triggerToast(`Another transaction already has reference ID "${editingContribution.reference_number}".`, 'danger');
-      return;
-    }
+    setIsSavingEdit(true);
+    const res = await onEditContribution(editingContribution.id, {
+      amount: editingContribution.amount,
+      payment_date: editingContribution.payment_date,
+      payment_method: editingContribution.payment_method,
+      reference_number: editingContribution.reference_number.trim().toUpperCase(),
+      status: editingContribution.status,
+      notes: editingContribution.notes,
+    });
+    setIsSavingEdit(false);
 
-    const updatedList = contributions.map(c => (c.id === editingContribution.id ? editingContribution : c));
-    onUpdateContributions(updatedList);
-    setEditingContribution(null);
-    triggerToast(`Transaction record modified successfully! Passbook values updated.`, 'success');
+    if (res.ok) {
+      setEditingContribution(null);
+      triggerToast('Transaction record updated and synced across all devices.', 'success');
+    } else {
+      triggerToast(res.error || 'Failed to update transaction record.', 'danger');
+    }
   };
 
   const handleDeleteContribution = (id: string, ref: string) => {
     setConfirmDialog({
       title: 'Delete Transaction Record?',
-      message: `Are you sure you want to permanently delete transaction record ${ref}? This will adjust stakeholder passbooks and affect global balance values. This action cannot be undone!`,
+      message: `Are you sure you want to permanently delete transaction record ${ref}? This will adjust stakeholder passbooks and affect global balance values. This action cannot be undone.`,
       confirmText: 'Delete Record',
-      onConfirm: () => {
-        const updatedList = contributions.filter(c => c.id !== id);
-        onUpdateContributions(updatedList);
-        triggerToast(`Permanently deleted transaction ${ref}. Balances recalculated.`, 'danger');
-        setConfirmDialog(null);
-      }
+      onConfirm: async () => {
+        setIsDeleting(true);
+        const res = await onDeleteContribution(id);
+        setIsDeleting(false);
+        if (res.ok) {
+          triggerToast(`Permanently deleted transaction ${ref}. Balances recalculated.`, 'info');
+          setConfirmDialog(null);
+        } else {
+          triggerToast(res.error || 'Failed to delete transaction record.', 'danger');
+        }
+      },
     });
   };
 
   const filteredContributions = relevantContributions.filter(c => {
+    const q = ledgerSearch.toLowerCase();
     const matchesSearch =
-      c.member_name.toLowerCase().includes(ledgerSearch.toLowerCase()) ||
-      c.member_code.toLowerCase().includes(ledgerSearch.toLowerCase()) ||
-      c.reference_number.toLowerCase().includes(ledgerSearch.toLowerCase());
+      c.member_name.toLowerCase().includes(q) ||
+      c.member_code.toLowerCase().includes(q) ||
+      c.reference_number.toLowerCase().includes(q);
     const matchesStatus = ledgerStatusFilter === 'All' || c.status === ledgerStatusFilter;
     return matchesSearch && matchesStatus;
   });
@@ -184,10 +219,16 @@ export default function PassbookLedger({
             <Calendar className="w-6 h-6" />
           </div>
           <div>
-            <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider block">Latest Entry Details</span>
+            <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider block">
+              Latest Entry Details
+            </span>
             <span
               className="text-xs font-bold text-gray-200 block mt-1 truncate max-w-[200px]"
-              title={getLatestApprovedTx() ? `${getLatestApprovedTx()?.member_code} • ₹${getLatestApprovedTx()?.amount}` : ''}
+              title={
+                getLatestApprovedTx()
+                  ? `${getLatestApprovedTx()?.member_code} • ₹${getLatestApprovedTx()?.amount}`
+                  : ''
+              }
             >
               {getLatestApprovedTx()
                 ? `${getLatestApprovedTx()?.member_code} • ₹${getLatestApprovedTx()?.amount.toLocaleString()}`
@@ -197,7 +238,7 @@ export default function PassbookLedger({
         </div>
       </div>
 
-      {/* LEFT COLUMN: LOG COUNTER DEPOSIT (IF ADMIN OR ALLOWED) */}
+      {/* LEFT COLUMN: LOG COUNTER DEPOSIT (ADMIN ONLY) */}
       {isAdmin && (
         <div className="xl:col-span-4 bg-[#1F2937] p-5 rounded-xl border border-amber-500/20 shadow-xl space-y-4">
           <div className="flex items-center gap-2 font-bold text-amber-400 border-b border-gray-700 pb-2 mb-2">
@@ -207,7 +248,9 @@ export default function PassbookLedger({
 
           <form onSubmit={handleRecordCounterDeposit} className="space-y-3.5 text-xs text-gray-300">
             <div>
-              <label className="text-[10px] text-gray-300 font-bold uppercase block mb-1">Select Member Account *</label>
+              <label className="text-[10px] text-gray-300 font-bold uppercase block mb-1">
+                Select Member Account *
+              </label>
               <select
                 required
                 value={recMemberId}
@@ -215,11 +258,13 @@ export default function PassbookLedger({
                 className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
               >
                 <option value="">-- Choose Active Depositor --</option>
-                {members.filter(m => m.status === 'Active').map(m => (
-                  <option key={m.id} value={m.id} className="bg-[#111827]">
-                    {m.member_code} - {m.name}
-                  </option>
-                ))}
+                {members
+                  .filter(m => m.status === 'Active')
+                  .map(m => (
+                    <option key={m.id} value={m.id} className="bg-[#111827]">
+                      {m.member_code} - {m.name}
+                    </option>
+                  ))}
               </select>
             </div>
 
@@ -230,10 +275,11 @@ export default function PassbookLedger({
                   type="number"
                   required
                   min="1"
+                  step="any"
                   placeholder="Amount"
                   value={recAmount}
                   onChange={e => setRecAmount(e.target.value)}
-                  className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500 font-mono font-bold text-amber-300"
+                  className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-amber-500 font-mono font-bold text-amber-300"
                 />
               </div>
               <div>
@@ -249,18 +295,30 @@ export default function PassbookLedger({
               </div>
             </div>
 
-            <div>
-              <label className="text-[10px] text-gray-300 font-bold uppercase block mb-1">Payment Channel / Route</label>
-              <select
-                value={recMethod}
-                onChange={e => setRecMethod(e.target.value)}
-                className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
-              >
-                <option value="Bank Transfer">Direct Bank Transfer</option>
-                <option value="Physical Counter Cash">Physical Counter Cash</option>
-                <option value="UPI Mobile Transfer">UPI Mobile Transfer</option>
-                <option value="Cheque Deposit">Cheque Deposit</option>
-              </select>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="text-[10px] text-gray-300 font-bold uppercase block mb-1">Deposit Date *</label>
+                <input
+                  type="date"
+                  required
+                  value={recDate}
+                  onChange={e => setRecDate(e.target.value)}
+                  className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500 font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] text-gray-300 font-bold uppercase block mb-1">Payment Channel</label>
+                <select
+                  value={recMethod}
+                  onChange={e => setRecMethod(e.target.value)}
+                  className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
+                >
+                  <option value="Bank Transfer">Direct Bank Transfer</option>
+                  <option value="Physical Counter Cash">Physical Counter Cash</option>
+                  <option value="UPI Mobile Transfer">UPI Mobile Transfer</option>
+                  <option value="Cheque Deposit">Cheque Deposit</option>
+                </select>
+              </div>
             </div>
 
             <div>
@@ -276,21 +334,29 @@ export default function PassbookLedger({
 
             <button
               type="submit"
-              className="w-full py-2.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-extrabold text-xs rounded-lg transition uppercase tracking-wider shadow"
+              disabled={isSubmittingAdd}
+              className="w-full py-2.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 disabled:opacity-50 text-slate-950 font-extrabold text-xs rounded-lg transition uppercase tracking-wider shadow flex items-center justify-center gap-2"
             >
-              Post Deposit to Central Ledger
+              {isSubmittingAdd && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+              <span>{isSubmittingAdd ? 'Saving Deposit...' : 'Post Deposit to Central Ledger'}</span>
             </button>
           </form>
         </div>
       )}
 
       {/* RIGHT/FULL COLUMN: PASSBOOK STATEMENT TABLE */}
-      <div className={`${isAdmin ? 'xl:col-span-8' : 'xl:col-span-12'} bg-[#1F2937] rounded-xl border border-amber-500/20 shadow-xl overflow-hidden`}>
+      <div
+        className={`${
+          isAdmin ? 'xl:col-span-8' : 'xl:col-span-12'
+        } bg-[#1F2937] rounded-xl border border-amber-500/20 shadow-xl overflow-hidden`}
+      >
         {/* Table Search & Filter Bar */}
         <div className="p-4 border-b border-gray-700 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-[#1F2937]">
           <div className="flex items-center gap-2">
             <span className="text-xs font-bold uppercase tracking-wider text-amber-400 font-['Cinzel']">
-              {isAdmin ? 'Centralized Passbook Ledger Entries' : `Statement for ${currentMember?.name} (${currentMember?.member_code})`}
+              {isAdmin
+                ? 'Centralized Passbook Ledger Entries'
+                : `Statement for ${currentMember?.name} (${currentMember?.member_code})`}
             </span>
           </div>
 
@@ -350,7 +416,10 @@ export default function PassbookLedger({
                         <div className="text-gray-300 font-sans text-xs">{c.member_name}</div>
                       </td>
                     )}
-                    <td className="p-3 text-white font-bold">{c.reference_number}</td>
+                    <td className="p-3">
+                      <div className="text-white font-bold">{c.reference_number}</div>
+                      {c.notes && <div className="text-[10px] text-gray-400 font-sans">{c.notes}</div>}
+                    </td>
                     <td className="p-3 text-gray-300 font-sans text-xs">{c.payment_method}</td>
                     <td className="p-3 text-right font-bold text-emerald-400 text-xs">
                       ₹ {c.amount.toLocaleString()}
@@ -397,7 +466,7 @@ export default function PassbookLedger({
       </div>
 
       {/* EDIT MODAL */}
-      {editingContribution && (
+      {isAdmin && editingContribution && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
           <div className="bg-[#1F2937] max-w-md w-full p-6 rounded-xl border border-amber-500/40 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-gray-700 pb-2 text-amber-400">
@@ -417,44 +486,110 @@ export default function PassbookLedger({
                   required
                   value={editingContribution.reference_number}
                   onChange={e =>
-                    setEditingContribution({ ...editingContribution, reference_number: e.target.value.toUpperCase() })
+                    setEditingContribution({
+                      ...editingContribution,
+                      reference_number: e.target.value.toUpperCase(),
+                    })
                   }
                   className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2 text-white font-mono"
                 />
               </div>
 
-              <div>
-                <label className="text-[10px] text-gray-300 font-bold uppercase block mb-1">Deposit Amount (₹)</label>
-                <input
-                  type="number"
-                  required
-                  min="1"
-                  value={editingContribution.amount}
-                  onChange={e =>
-                    setEditingContribution({ ...editingContribution, amount: parseFloat(e.target.value) || 0 })
-                  }
-                  className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2 text-emerald-300 font-mono font-bold"
-                />
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="text-[10px] text-gray-300 font-bold uppercase block mb-1">
+                    Deposit Amount (₹)
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min="1"
+                    step="any"
+                    value={editingContribution.amount}
+                    onChange={e =>
+                      setEditingContribution({
+                        ...editingContribution,
+                        amount: parseFloat(e.target.value) || 0,
+                      })
+                    }
+                    className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2 text-emerald-300 font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] text-gray-300 font-bold uppercase block mb-1">Deposit Date</label>
+                  <input
+                    type="date"
+                    required
+                    value={editingContribution.payment_date}
+                    onChange={e =>
+                      setEditingContribution({
+                        ...editingContribution,
+                        payment_date: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2 text-white font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="text-[10px] text-gray-300 font-bold uppercase block mb-1">Payment Method</label>
+                  <select
+                    value={editingContribution.payment_method}
+                    onChange={e =>
+                      setEditingContribution({
+                        ...editingContribution,
+                        payment_method: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2 text-white"
+                  >
+                    <option value="Bank Transfer">Direct Bank Transfer</option>
+                    <option value="Physical Counter Cash">Physical Counter Cash</option>
+                    <option value="UPI Mobile Transfer">UPI Mobile Transfer</option>
+                    <option value="Cheque Deposit">Cheque Deposit</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-[10px] text-gray-300 font-bold uppercase block mb-1">Status</label>
+                  <select
+                    value={editingContribution.status}
+                    onChange={e =>
+                      setEditingContribution({
+                        ...editingContribution,
+                        status: e.target.value as 'Approved' | 'Pending' | 'Rejected',
+                      })
+                    }
+                    className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2 text-white"
+                  >
+                    <option value="Approved">Approved</option>
+                    <option value="Pending">Pending</option>
+                    <option value="Rejected">Rejected</option>
+                  </select>
+                </div>
               </div>
 
               <div>
-                <label className="text-[10px] text-gray-300 font-bold uppercase block mb-1">Status</label>
-                <select
-                  value={editingContribution.status}
+                <label className="text-[10px] text-gray-300 font-bold uppercase block mb-1">Memo / Notes</label>
+                <textarea
+                  rows={2}
+                  value={editingContribution.notes}
                   onChange={e =>
-                    setEditingContribution({ ...editingContribution, status: e.target.value as any })
+                    setEditingContribution({
+                      ...editingContribution,
+                      notes: e.target.value,
+                    })
                   }
-                  className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2 text-white"
-                >
-                  <option value="Approved">Approved</option>
-                  <option value="Pending">Pending</option>
-                  <option value="Rejected">Rejected</option>
-                </select>
+                  className="w-full bg-[#111827] border border-gray-700 rounded-lg px-3 py-2 text-white resize-none"
+                />
               </div>
 
               <div className="flex gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={isSavingEdit}
                   onClick={() => setEditingContribution(null)}
                   className="flex-1 py-2 bg-gray-800 text-gray-300 font-bold rounded-lg"
                 >
@@ -462,9 +597,11 @@ export default function PassbookLedger({
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2 bg-amber-500 text-slate-950 font-extrabold rounded-lg uppercase tracking-wide"
+                  disabled={isSavingEdit}
+                  className="flex-1 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-extrabold rounded-lg uppercase tracking-wide flex items-center justify-center gap-1.5"
                 >
-                  Save Changes
+                  {isSavingEdit && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{isSavingEdit ? 'Saving...' : 'Save Changes'}</span>
                 </button>
               </div>
             </form>
@@ -473,7 +610,7 @@ export default function PassbookLedger({
       )}
 
       {/* CONFIRM MODAL */}
-      {confirmDialog && (
+      {isAdmin && confirmDialog && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
           <div className="bg-[#1F2937] max-w-md w-full p-6 rounded-xl border border-rose-600/40 shadow-2xl space-y-4">
             <div className="flex items-center gap-2 text-rose-400 font-bold border-b border-gray-700 pb-2">
@@ -483,16 +620,19 @@ export default function PassbookLedger({
             <p className="text-xs text-gray-300">{confirmDialog.message}</p>
             <div className="flex gap-2 pt-2">
               <button
+                disabled={isDeleting}
                 onClick={() => setConfirmDialog(null)}
                 className="flex-1 py-2 bg-gray-800 text-gray-300 font-bold rounded-lg text-xs"
               >
                 Cancel
               </button>
               <button
+                disabled={isDeleting}
                 onClick={confirmDialog.onConfirm}
-                className="flex-1 py-2 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-lg text-xs uppercase"
+                className="flex-1 py-2 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-bold rounded-lg text-xs uppercase flex items-center justify-center gap-1.5"
               >
-                {confirmDialog.confirmText}
+                {isDeleting && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                <span>{isDeleting ? 'Deleting...' : confirmDialog.confirmText}</span>
               </button>
             </div>
           </div>

@@ -7,8 +7,8 @@ export interface Member {
   address: string;
   joining_date: string;
   status: 'Active' | 'Inactive' | 'Deleted';
-  password?: string;
-  deleted_at?: string; // stored timestamp when soft deleted
+  password?: string; // Only supplied on write payloads when setting/resetting PIN
+  deleted_at?: string;
 }
 
 export interface Contribution {
@@ -29,7 +29,7 @@ export interface Contribution {
 export interface AdminAccount {
   id: string;
   username: string;
-  password: string;
+  password?: string; // Only supplied on write payloads when creating/resetting password
   email: string;
   phone: string;
   address: string;
@@ -40,7 +40,6 @@ export interface AdminAccount {
 
 export interface SuperAdminProfile {
   username: string;
-  passwordHash: string; // Stored password in prototype
   isDefaultPassword: boolean;
   lastLogin?: string;
 }
@@ -60,4 +59,10 @@ export interface SystemSettings {
   supportPhone: string;
   maintenanceMode: boolean;
   allowMemberRegistration: boolean;
+}
+
+export interface ActionResult<T = void> {
+  ok: boolean;
+  data?: T;
+  error?: string;
 }
